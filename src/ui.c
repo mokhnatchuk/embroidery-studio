@@ -1069,7 +1069,8 @@ void editor_update_canvas_hover(
     const RenderViewport viewport = get_editor_viewport(state, window_width, window_height);
     if (!point_is_in_box(mouse_x, mouse_y, viewport.left, viewport.top, viewport.width, viewport.height) ||
         state->design.chain_count == 0U ||
-        state->has_floating_fragment) {
+        state->has_floating_fragment ||
+        state->is_dragging_selection) {
         if (state->hover_seed_chain != SIZE_MAX ||
             state->hover_component_id != SIZE_MAX ||
             state->has_hover_cross_box ||
@@ -1159,6 +1160,7 @@ void editor_update_canvas_hover(
 }
 
 void clear_segment_selection(EditorState *state) {
+    editor_cancel_selection_drag(state);
     free(state->selection_mask);
     state->selection_mask = nullptr;
     state->selection_mask_length = 0U;
@@ -1219,6 +1221,161 @@ void recount_selected_segments(EditorState *state) {
     }
     state->selected_segment_count = count;
     state->mask_revision += 1U;
+}
+
+bool editor_begin_selection_drag(
+    EditorState *state,
+    int32_t start_world_x,
+    int32_t start_world_y
+) {
+    if (state == nullptr || state->selection_mask == nullptr || state->selected_segment_count == 0U) {
+        return false;
+    }
+    size_t span_count = 0U;
+    size_t selected_segments = 0U;
+    CutRectangle bounds = {};
+    if (!collect_masked_segment_spans(
+            &state->design,
+            state->selection_mask,
+            state->selection_mask_length,
+            &state->drag_spans,
+            &span_count,
+            &state->drag_span_capacity,
+            &bounds,
+            &selected_segments
+        )) {
+        return false;
+    }
+    state->drag_span_count = span_count;
+    state->drag_segment_count = selected_segments;
+    state->drag_selection_bounds = bounds;
+    state->selection_drag_pending = false;
+    state->is_dragging_selection = true;
+    state->drag_free_mode = false;
+    state->drag_start_world_x = start_world_x;
+    state->drag_start_world_y = start_world_y;
+    state->drag_offset_x = 0;
+    state->drag_offset_y = 0;
+    clear_hover_preview(state);
+    state->needs_redraw = true;
+    return true;
+}
+
+void editor_update_selection_drag(
+    EditorState *state,
+    int32_t current_world_x,
+    int32_t current_world_y,
+    bool free_mode,
+    bool axis_lock
+) {
+    if (state == nullptr || !state->is_dragging_selection) {
+        return;
+    }
+    int32_t raw_delta_x = current_world_x - state->drag_start_world_x;
+    int32_t raw_delta_y = current_world_y - state->drag_start_world_y;
+    if (axis_lock) {
+        int32_t abs_x = raw_delta_x;
+        if (abs_x < 0) {
+            abs_x = -abs_x;
+        }
+        int32_t abs_y = raw_delta_y;
+        if (abs_y < 0) {
+            abs_y = -abs_y;
+        }
+        if (abs_x >= abs_y) {
+            raw_delta_y = 0;
+        } else {
+            raw_delta_x = 0;
+        }
+    }
+
+    const int32_t next_offset_x =
+        compute_drag_step_offset(raw_delta_x, state->grid.cross_pitch_units, free_mode);
+    const int32_t next_offset_y =
+        compute_drag_step_offset(raw_delta_y, state->grid.cross_pitch_units, free_mode);
+    if (next_offset_x != state->drag_offset_x ||
+        next_offset_y != state->drag_offset_y ||
+        free_mode != state->drag_free_mode) {
+        state->drag_offset_x = next_offset_x;
+        state->drag_offset_y = next_offset_y;
+        state->drag_free_mode = free_mode;
+        state->needs_redraw = true;
+    }
+}
+
+void editor_cancel_selection_drag(EditorState *state) {
+    if (state == nullptr) {
+        return;
+    }
+    const bool was_dragging = state->is_dragging_selection;
+    state->selection_drag_pending = false;
+    state->drag_clicked_selected = false;
+    state->drag_pending_chain = SIZE_MAX;
+    state->is_dragging_selection = false;
+    state->drag_free_mode = false;
+    state->drag_span_count = 0U;
+    state->drag_segment_count = 0U;
+    state->drag_offset_x = 0;
+    state->drag_offset_y = 0;
+    if (was_dragging) {
+        state->needs_redraw = true;
+    }
+}
+
+void scale_modal_set_percent(EditorState *state, double percent) {
+    if (state == nullptr) {
+        return;
+    }
+    double clamped = percent;
+    if (!isfinite(clamped)) {
+        clamped = 100.0;
+    }
+    const double min_percent = MIN_DESIGN_SCALE_FACTOR * 100.0;
+    const double max_percent = MAX_DESIGN_SCALE_FACTOR * 100.0;
+    if (clamped < min_percent) {
+        clamped = min_percent;
+    }
+    if (clamped > max_percent) {
+        clamped = max_percent;
+    }
+    state->scale_modal_percent = clamped;
+    state->scale_input_editing = false;
+    state->scale_input_buffer[0] = '\0';
+    state->needs_redraw = true;
+}
+
+void scale_modal_set_width_mm(EditorState *state, double target_width_mm) {
+    if (state == nullptr || !state->design.has_bounds) {
+        return;
+    }
+    const double current_width_mm =
+        (double)((int64_t)state->design.maximum_x - (int64_t)state->design.minimum_x) * 0.1;
+    if (current_width_mm <= 0.1 || !isfinite(target_width_mm) || target_width_mm <= 0.1) {
+        return;
+    }
+    scale_modal_set_percent(state, (target_width_mm / current_width_mm) * 100.0);
+}
+
+void scale_modal_set_height_mm(EditorState *state, double target_height_mm) {
+    if (state == nullptr || !state->design.has_bounds) {
+        return;
+    }
+    const double current_height_mm =
+        (double)((int64_t)state->design.maximum_y - (int64_t)state->design.minimum_y) * 0.1;
+    if (current_height_mm <= 0.1 || !isfinite(target_height_mm) || target_height_mm <= 0.1) {
+        return;
+    }
+    scale_modal_set_percent(state, (target_height_mm / current_height_mm) * 100.0);
+}
+
+void scale_modal_open_for_design(EditorState *state) {
+    if (state == nullptr || state->design.chain_count == 0U || !state->design.has_bounds) {
+        return;
+    }
+    editor_cancel_selection_drag(state);
+    state->scale_modal_open = true;
+    state->scale_active_field = SCALE_FIELD_PERCENT;
+    scale_modal_set_percent(state, 100.0);
 }
 
 void strip_history_push(EditorState *state) {
@@ -1542,6 +1699,8 @@ EditorLayout compute_editor_layout(
         prop_y += row_step;
 
         /* Row 2: Thread thickness, Hoop preset, Rotate hoop. */
+        const bool out_of_hoop =
+            design_exceeds_hoop(&state->design, state->hoop_preset_index, state->hoop_rotated);
         size_t safe_thk = state->thread_thickness_index;
         if (safe_thk >= THREAD_THICKNESS_PRESET_COUNT) {
             safe_thk = 1U;
@@ -1555,11 +1714,18 @@ EditorLayout compute_editor_layout(
         if (safe_hoop >= HOOP_PRESET_COUNT) {
             safe_hoop = 0U;
         }
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + r2_w1 + prop_gap, prop_y, r2_w2, row_h, COMMAND_CYCLE_HOOP, standard_hoop_presets[safe_hoop].label, safe_hoop != 0U, false, false, false, false, no_swatch);
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + r2_w1 + prop_gap, prop_y, r2_w2, row_h, COMMAND_CYCLE_HOOP, standard_hoop_presets[safe_hoop].label, safe_hoop != 0U && !out_of_hoop, false, out_of_hoop, false, false, no_swatch);
         add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + r2_w1 + r2_w2 + 2 * prop_gap, prop_y, r2_w3, row_h, COMMAND_ROTATE_HOOP, "R", state->hoop_rotated, false, false, false, false, no_swatch);
         prop_y += row_step;
 
-        /* Row 3: Grid / Jumps / Locks toggles. */
+        /* Row 3: Proportional Scale modal and one-click Fit to Hoop. */
+        const int32_t scale_w1 = (inner_w - prop_gap) / 2;
+        const int32_t scale_w2 = inner_w - prop_gap - scale_w1;
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x, prop_y, scale_w1, row_h, COMMAND_OPEN_SCALE_MODAL, "Scale", state->scale_modal_open, false, false, false, false, no_swatch);
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + scale_w1 + prop_gap, prop_y, scale_w2, row_h, COMMAND_FIT_TO_HOOP, "FitHoop", false, safe_hoop != 0U && !out_of_hoop, out_of_hoop, false, false, no_swatch);
+        prop_y += row_step;
+
+        /* Row 4: Grid / Jumps / Locks toggles. */
         const int32_t r3_w1 = (inner_w - 2 * prop_gap) / 3;
         const int32_t r3_w2 = r3_w1;
         const int32_t r3_w3 = inner_w - (r3_w1 + r3_w2 + 2 * prop_gap);
@@ -1800,6 +1966,7 @@ bool should_show_start_screen(const EditorState *state) {
            state->design.block_count == 0U &&
            !state->has_floating_fragment &&
            !state->strip_modal_open &&
+           !state->scale_modal_open &&
            state->palette_target == PALETTE_TARGET_NONE;
 }
 
@@ -2040,6 +2207,145 @@ StripModalLayout compute_strip_modal_layout(
     return layout;
 }
 
+ScaleModalLayout compute_scale_modal_layout(
+    const EditorState *state,
+    int32_t window_width,
+    int32_t window_height
+) {
+    const double ui_scale = effective_ui_scale(state);
+    ScaleModalLayout layout = {};
+
+    const int32_t margin_x = scale_ui_px(ui_scale, 24);
+    const int32_t margin_y = scale_ui_px(ui_scale, 24);
+    layout.modal_width = scale_ui_px(ui_scale, 520);
+    if (layout.modal_width > window_width - margin_x) {
+        layout.modal_width = window_width - margin_x;
+    }
+    layout.modal_height = scale_ui_px(ui_scale, 376);
+    if (layout.modal_height > window_height - margin_y) {
+        layout.modal_height = window_height - margin_y;
+    }
+    layout.modal_left = (window_width - layout.modal_width) / 2;
+    layout.modal_top = (window_height - layout.modal_height) / 2;
+
+    const RgbColor no_swatch = {};
+    const int32_t pad = scale_ui_px(ui_scale, 16);
+    const int32_t gap = scale_ui_px(ui_scale, 4);
+    const int32_t row_h = scale_ui_px(ui_scale, 30);
+    const int32_t row_step = scale_ui_px(ui_scale, 38);
+    const int32_t inner_w = layout.modal_width - 2 * pad;
+    const int32_t label_col_w = scale_ui_px(ui_scale, 88);
+    const int32_t ctrl_x = layout.modal_left + pad + label_col_w + gap;
+    const int32_t ctrl_w = inner_w - label_col_w - gap;
+    const int32_t step_big_w = scale_ui_px(ui_scale, 54);
+    const int32_t step_small_w = scale_ui_px(ui_scale, 46);
+    int32_t value_box_w = ctrl_w - 2 * step_big_w - 2 * step_small_w - 4 * gap;
+    if (value_box_w < scale_ui_px(ui_scale, 80)) {
+        value_box_w = scale_ui_px(ui_scale, 80);
+    }
+
+    double base_width_mm = 0.0;
+    double base_height_mm = 0.0;
+    if (state->design.has_bounds) {
+        base_width_mm =
+            (double)((int64_t)state->design.maximum_x - (int64_t)state->design.minimum_x) * 0.1;
+        base_height_mm =
+            (double)((int64_t)state->design.maximum_y - (int64_t)state->design.minimum_y) * 0.1;
+    }
+    const double scale_ratio = state->scale_modal_percent / 100.0;
+    char pct_label[32] = {};
+    char width_label[32] = {};
+    char height_label[32] = {};
+
+    if (state->scale_input_editing && state->scale_active_field == SCALE_FIELD_PERCENT) {
+        (void)snprintf(pct_label, sizeof(pct_label), "%.12s%%_", state->scale_input_buffer);
+    } else {
+        (void)snprintf(pct_label, sizeof(pct_label), "%.1f%%", state->scale_modal_percent);
+    }
+    if (state->scale_input_editing && state->scale_active_field == SCALE_FIELD_WIDTH_MM) {
+        (void)snprintf(width_label, sizeof(width_label), "%.12smm_", state->scale_input_buffer);
+    } else {
+        (void)snprintf(width_label, sizeof(width_label), "%.1f mm", base_width_mm * scale_ratio);
+    }
+    if (state->scale_input_editing && state->scale_active_field == SCALE_FIELD_HEIGHT_MM) {
+        (void)snprintf(height_label, sizeof(height_label), "%.12smm_", state->scale_input_buffer);
+    } else {
+        (void)snprintf(height_label, sizeof(height_label), "%.1f mm", base_height_mm * scale_ratio);
+    }
+
+    const int32_t row_one_y = layout.modal_top + scale_ui_px(ui_scale, 76);
+    const struct {
+        uint8_t dec10_cmd;
+        uint8_t dec1_cmd;
+        uint8_t focus_cmd;
+        uint8_t inc1_cmd;
+        uint8_t inc10_cmd;
+        ScaleModalField field;
+        const char *value_text;
+    } control_rows[3] = {
+        {SCALE_CMD_PCT_DEC_10, SCALE_CMD_PCT_DEC_1, SCALE_CMD_FOCUS_PCT, SCALE_CMD_PCT_INC_1, SCALE_CMD_PCT_INC_10, SCALE_FIELD_PERCENT, pct_label},
+        {SCALE_CMD_WIDTH_DEC_10, SCALE_CMD_WIDTH_DEC_1, SCALE_CMD_FOCUS_WIDTH, SCALE_CMD_WIDTH_INC_1, SCALE_CMD_WIDTH_INC_10, SCALE_FIELD_WIDTH_MM, width_label},
+        {SCALE_CMD_HEIGHT_DEC_10, SCALE_CMD_HEIGHT_DEC_1, SCALE_CMD_FOCUS_HEIGHT, SCALE_CMD_HEIGHT_INC_1, SCALE_CMD_HEIGHT_INC_10, SCALE_FIELD_HEIGHT_MM, height_label}
+    };
+
+    for (size_t row_index = 0U; row_index < 3U; row_index += 1U) {
+        const int32_t row_y = row_one_y + (int32_t)row_index * row_step;
+        int32_t cursor_x = ctrl_x;
+        add_button_to_list(layout.buttons, &layout.button_count, MAX_SCALE_BUTTONS, cursor_x, row_y, step_big_w, row_h, control_rows[row_index].dec10_cmd, "-10", false, false, false, false, false, no_swatch);
+        cursor_x += step_big_w + gap;
+        add_button_to_list(layout.buttons, &layout.button_count, MAX_SCALE_BUTTONS, cursor_x, row_y, step_small_w, row_h, control_rows[row_index].dec1_cmd, "-1", false, false, false, false, false, no_swatch);
+        cursor_x += step_small_w + gap;
+        const bool is_focused = (state->scale_active_field == control_rows[row_index].field);
+        add_button_to_list(layout.buttons, &layout.button_count, MAX_SCALE_BUTTONS, cursor_x, row_y, value_box_w, row_h, control_rows[row_index].focus_cmd, control_rows[row_index].value_text, is_focused, false, false, false, false, no_swatch);
+        cursor_x += value_box_w + gap;
+        add_button_to_list(layout.buttons, &layout.button_count, MAX_SCALE_BUTTONS, cursor_x, row_y, step_small_w, row_h, control_rows[row_index].inc1_cmd, "+1", false, false, false, false, false, no_swatch);
+        cursor_x += step_small_w + gap;
+        add_button_to_list(layout.buttons, &layout.button_count, MAX_SCALE_BUTTONS, cursor_x, row_y, step_big_w, row_h, control_rows[row_index].inc10_cmd, "+10", false, false, false, false, false, no_swatch);
+    }
+
+    const int32_t preset_y = row_one_y + 3 * row_step + scale_ui_px(ui_scale, 4);
+    const struct {
+        const char *label;
+        uint8_t command_id;
+        double value_percent;
+    } presets[7] = {
+        {"50%", SCALE_CMD_PRESET_50, 50.0},
+        {"75%", SCALE_CMD_PRESET_75, 75.0},
+        {"90%", SCALE_CMD_PRESET_90, 90.0},
+        {"100%", SCALE_CMD_PRESET_100, 100.0},
+        {"110%", SCALE_CMD_PRESET_110, 110.0},
+        {"125%", SCALE_CMD_PRESET_125, 125.0},
+        {"150%", SCALE_CMD_PRESET_150, 150.0}
+    };
+    const int32_t preset_w = (inner_w - 6 * gap) / 7;
+    int32_t preset_x = layout.modal_left + pad;
+    for (size_t preset_index = 0U; preset_index < 7U; preset_index += 1U) {
+        int32_t button_w = preset_w;
+        if (preset_index == 6U) {
+            button_w = (layout.modal_left + pad + inner_w) - preset_x;
+        }
+        const bool is_selected = fabs(state->scale_modal_percent - presets[preset_index].value_percent) < 0.2;
+        add_button_to_list(layout.buttons, &layout.button_count, MAX_SCALE_BUTTONS, preset_x, preset_y, button_w, row_h, presets[preset_index].command_id, presets[preset_index].label, is_selected, false, false, false, false, no_swatch);
+        preset_x += button_w + gap;
+    }
+
+    const int32_t footer_h = scale_ui_px(ui_scale, 32);
+    const int32_t footer_y = layout.modal_top + layout.modal_height - pad - footer_h;
+    const int32_t fit_w = scale_ui_px(ui_scale, 124);
+    const int32_t apply_w = scale_ui_px(ui_scale, 110);
+    const int32_t cancel_w = scale_ui_px(ui_scale, 104);
+    const bool out_of_hoop =
+        design_exceeds_hoop(&state->design, state->hoop_preset_index, state->hoop_rotated);
+
+    add_button_to_list(layout.buttons, &layout.button_count, MAX_SCALE_BUTTONS, layout.modal_left + pad, footer_y, fit_w, footer_h, SCALE_CMD_FIT_HOOP, "Fit Hoop", false, !out_of_hoop && state->hoop_preset_index != 0U, out_of_hoop, false, false, no_swatch);
+    const int32_t cancel_x = layout.modal_left + layout.modal_width - pad - cancel_w;
+    const int32_t apply_x = cancel_x - scale_ui_px(ui_scale, 8) - apply_w;
+    add_button_to_list(layout.buttons, &layout.button_count, MAX_SCALE_BUTTONS, apply_x, footer_y, apply_w, footer_h, SCALE_CMD_APPLY, "Apply", false, true, false, false, false, no_swatch);
+    add_button_to_list(layout.buttons, &layout.button_count, MAX_SCALE_BUTTONS, cancel_x, footer_y, cancel_w, footer_h, SCALE_CMD_CANCEL, "Cancel", false, false, false, false, false, no_swatch);
+
+    return layout;
+}
+
 static uint8_t hit_test_button_array(
     const UiButton *buttons,
     size_t count,
@@ -2191,6 +2497,21 @@ uint8_t hit_test_strip_modal_button(
         }
     }
     return STRIP_CMD_NONE;
+}
+
+uint8_t hit_test_scale_modal_button(
+    const ScaleModalLayout *layout,
+    int32_t mouse_x,
+    int32_t mouse_y
+) {
+    for (size_t button_index = 0U; button_index < layout->button_count; button_index += 1U) {
+        const UiButton *button = &layout->buttons[button_index];
+        if (!button->is_readout &&
+            point_is_in_box(mouse_x, mouse_y, button->left_x, button->top_y, button->width, button->height)) {
+            return button->command_id;
+        }
+    }
+    return SCALE_CMD_NONE;
 }
 
 bool hit_test_strip_editor_cell(
@@ -2527,6 +2848,16 @@ static void render_bottom_bar(
         draw_rectangle_outline(canvas, knob_x, track.y, knob_w, track.height, pack_rgb_pixel(32U, 88U, 152U), 0);
     }
 
+    int32_t overflow_x = 0;
+    int32_t overflow_y = 0;
+    const bool out_of_hoop = compute_hoop_overflow_units(
+        &state->design,
+        state->hoop_preset_index,
+        state->hoop_rotated,
+        &overflow_x,
+        &overflow_y
+    );
+
     double width_mm = 0.0;
     double height_mm = 0.0;
     if (state->design.has_bounds) {
@@ -2549,19 +2880,45 @@ static void render_bottom_bar(
     if (metrics_x < min_metrics_x) {
         metrics_x = min_metrics_x;
     }
+    uint32_t metrics_color = pack_rgb_pixel(224U, 230U, 240U);
+    if (out_of_hoop) {
+        metrics_color = pack_rgb_pixel(255U, 152U, 152U);
+    }
     canvas->clip_min_x = track.x + track.width + scale_ui_px(ui_scale, 10);
     canvas->clip_max_x = bar.width - pad_8;
-    draw_ui_text_vcentered(canvas, &state->ui_font, metrics_x, bar.y, half_h, metrics, pack_rgb_pixel(224U, 230U, 240U));
+    draw_ui_text_vcentered(canvas, &state->ui_font, metrics_x, bar.y, half_h, metrics, metrics_color);
     reset_canvas_clip(canvas);
 
-    const bool out_of_hoop =
-        design_exceeds_hoop(&state->design, state->hoop_preset_index, state->hoop_rotated);
     int32_t status_max_x = bar.width - scale_ui_px(ui_scale, 10);
     const int32_t row2_y = bar.y + half_h;
     const int32_t row2_h = bar.height - half_h;
     if (out_of_hoop) {
-        const char *warn_text = "OUT OF HOOP!";
-        const int32_t badge_w = measure_ui_text_width(&state->ui_font, warn_text) + scale_ui_px(ui_scale, 16);
+        char warn_text[64] = {};
+        if (overflow_x > 0 && overflow_y > 0) {
+            (void)snprintf(
+                warn_text,
+                sizeof(warn_text),
+                "OUT OF HOOP (+%.1fx%.1fmm)",
+                (double)overflow_x * 0.1,
+                (double)overflow_y * 0.1
+            );
+        } else {
+            int32_t max_overflow = overflow_x;
+            if (overflow_y > max_overflow) {
+                max_overflow = overflow_y;
+            }
+            (void)snprintf(
+                warn_text,
+                sizeof(warn_text),
+                "OUT OF HOOP (+%.1fmm)",
+                (double)max_overflow * 0.1
+            );
+        }
+        int32_t badge_w = measure_ui_text_width(&state->ui_font, warn_text) + scale_ui_px(ui_scale, 16);
+        if (badge_w > bar.width / 2) {
+            (void)snprintf(warn_text, sizeof(warn_text), "OUT OF HOOP!");
+            badge_w = measure_ui_text_width(&state->ui_font, warn_text) + scale_ui_px(ui_scale, 16);
+        }
         const int32_t badge_h = scale_ui_px(ui_scale, 22);
         const int32_t badge_x = bar.width - badge_w - pad_8;
         const int32_t badge_y = row2_y + (row2_h - badge_h) / 2;
@@ -2794,6 +3151,206 @@ static void render_strip_modal(PixelCanvas *canvas, const EditorState *state) {
     reset_canvas_clip(canvas);
 }
 
+static void render_scale_modal(PixelCanvas *canvas, const EditorState *state) {
+    if (!state->scale_modal_open) {
+        return;
+    }
+    const double ui_scale = effective_ui_scale(state);
+
+    draw_blended_rectangle(canvas, 0, 0, canvas->width, canvas->height, 10U, 12U, 16U, 175U);
+    const ScaleModalLayout layout = compute_scale_modal_layout(state, canvas->width, canvas->height);
+    draw_filled_rectangle(canvas, layout.modal_left, layout.modal_top, layout.modal_width, layout.modal_height, pack_rgb_pixel(34U, 38U, 46U));
+    draw_rectangle_outline(canvas, layout.modal_left, layout.modal_top, layout.modal_width, layout.modal_height, pack_rgb_pixel(124U, 176U, 232U), 0);
+
+    const int32_t pad = scale_ui_px(ui_scale, 16);
+    const int32_t inner_w = layout.modal_width - 2 * pad;
+    draw_ui_text_vcentered(
+        canvas,
+        &state->ui_font,
+        layout.modal_left + pad,
+        layout.modal_top,
+        scale_ui_px(ui_scale, 40),
+        "Scale Design (Proportional | Enter/Esc)",
+        pack_rgb_pixel(242U, 246U, 252U)
+    );
+
+    double current_w_mm = 0.0;
+    double current_h_mm = 0.0;
+    if (state->design.has_bounds) {
+        current_w_mm = (double)((int64_t)state->design.maximum_x - (int64_t)state->design.minimum_x) * 0.1;
+        current_h_mm = (double)((int64_t)state->design.maximum_y - (int64_t)state->design.minimum_y) * 0.1;
+    }
+    char current_info[128] = {};
+    if (state->grid.detected_from_design) {
+        (void)snprintf(
+            current_info,
+            sizeof(current_info),
+            "Current: %.1f x %.1f mm | Cross pitch: %.1f mm",
+            current_w_mm,
+            current_h_mm,
+            (double)state->grid.cross_pitch_units * 0.1
+        );
+    } else {
+        (void)snprintf(
+            current_info,
+            sizeof(current_info),
+            "Current: %.1f x %.1f mm (free stitch geometry)",
+            current_w_mm,
+            current_h_mm
+        );
+    }
+    draw_ui_text_vcentered(
+        canvas,
+        &state->ui_font,
+        layout.modal_left + pad,
+        layout.modal_top + scale_ui_px(ui_scale, 40),
+        scale_ui_px(ui_scale, 26),
+        current_info,
+        pack_rgb_pixel(180U, 196U, 216U)
+    );
+
+    static const char *const row_labels[3] = {"Scale %", "Width", "Height"};
+    const int32_t row_one_y = layout.modal_top + scale_ui_px(ui_scale, 76);
+    const int32_t row_h = scale_ui_px(ui_scale, 30);
+    const int32_t row_step = scale_ui_px(ui_scale, 38);
+    for (size_t row_index = 0U; row_index < 3U; row_index += 1U) {
+        draw_ui_text_vcentered(
+            canvas,
+            &state->ui_font,
+            layout.modal_left + pad,
+            row_one_y + (int32_t)row_index * row_step,
+            row_h,
+            row_labels[row_index],
+            pack_rgb_pixel(224U, 230U, 240U)
+        );
+    }
+
+    for (size_t button_index = 0U; button_index < layout.button_count; button_index += 1U) {
+        draw_ui_button(canvas, &state->ui_font, &layout.buttons[button_index], state->mouse_screen_x, state->mouse_screen_y);
+    }
+
+    /* Live quantized result and hoop-fit preview box. */
+    const int32_t preview_top = row_one_y + 4 * row_step + scale_ui_px(ui_scale, 12);
+    const int32_t preview_h = scale_ui_px(ui_scale, 64);
+    draw_filled_rectangle(canvas, layout.modal_left + pad, preview_top, inner_w, preview_h, pack_rgb_pixel(24U, 28U, 34U));
+    draw_rectangle_outline(canvas, layout.modal_left + pad, preview_top, inner_w, preview_h, pack_rgb_pixel(78U, 88U, 104U), 0);
+
+    double effective_scale = state->scale_modal_percent / 100.0;
+    int32_t target_pitch = state->grid.cross_pitch_units;
+    int32_t preview_w_units = 0;
+    int32_t preview_h_units = 0;
+    bool quantized = false;
+    bool density_warning = false;
+    (void)preview_design_scale_metrics(
+        &state->design,
+        state->grid,
+        state->scale_modal_percent / 100.0,
+        false,
+        &effective_scale,
+        &target_pitch,
+        &preview_w_units,
+        &preview_h_units,
+        &quantized,
+        &density_warning
+    );
+
+    char result_line[128] = {};
+    if (quantized) {
+        (void)snprintf(
+            result_line,
+            sizeof(result_line),
+            "Result: %.1f x %.1f mm (%.0f%%) | Grid %.1f mm",
+            (double)preview_w_units * 0.1,
+            (double)preview_h_units * 0.1,
+            effective_scale * 100.0,
+            (double)target_pitch * 0.1
+        );
+    } else {
+        (void)snprintf(
+            result_line,
+            sizeof(result_line),
+            "Result: %.1f x %.1f mm (%.1f%%)",
+            (double)preview_w_units * 0.1,
+            (double)preview_h_units * 0.1,
+            effective_scale * 100.0
+        );
+    }
+
+    uint32_t result_color = pack_rgb_pixel(210U, 232U, 255U);
+    if (density_warning) {
+        result_color = pack_rgb_pixel(255U, 200U, 96U);
+    }
+    canvas->clip_min_x = layout.modal_left + pad + scale_ui_px(ui_scale, 8);
+    canvas->clip_max_x = layout.modal_left + pad + inner_w - scale_ui_px(ui_scale, 8);
+    draw_ui_text_vcentered(
+        canvas,
+        &state->ui_font,
+        layout.modal_left + pad + scale_ui_px(ui_scale, 10),
+        preview_top + scale_ui_px(ui_scale, 4),
+        scale_ui_px(ui_scale, 28),
+        result_line,
+        result_color
+    );
+
+    char hoop_line[128] = {};
+    uint32_t hoop_color = pack_rgb_pixel(160U, 174U, 192U);
+    int32_t hoop_w = 0;
+    int32_t hoop_h = 0;
+    if (get_hoop_dimensions(state->hoop_preset_index, state->hoop_rotated, &hoop_w, &hoop_h)) {
+        const int32_t safe_w = hoop_w - HOOP_SAFE_MARGIN_UNITS * 2;
+        const int32_t safe_h = hoop_h - HOOP_SAFE_MARGIN_UNITS * 2;
+        if (preview_w_units > hoop_w || preview_h_units > hoop_h) {
+            (void)snprintf(
+                hoop_line,
+                sizeof(hoop_line),
+                "EXCEEDS %dx%d mm hoop! Click Fit Hoop",
+                hoop_w / 10,
+                hoop_h / 10
+            );
+            hoop_color = pack_rgb_pixel(255U, 128U, 128U);
+        } else if (preview_w_units > safe_w || preview_h_units > safe_h) {
+            (void)snprintf(
+                hoop_line,
+                sizeof(hoop_line),
+                "Tight fit in %dx%d mm hoop (<5 mm margin)",
+                hoop_w / 10,
+                hoop_h / 10
+            );
+            hoop_color = pack_rgb_pixel(255U, 210U, 110U);
+        } else if (density_warning) {
+            (void)snprintf(
+                hoop_line,
+                sizeof(hoop_line),
+                "Fits %dx%d mm hoop (Note: dense crosses < 1.0 mm)",
+                hoop_w / 10,
+                hoop_h / 10
+            );
+            hoop_color = pack_rgb_pixel(255U, 200U, 96U);
+        } else {
+            (void)snprintf(
+                hoop_line,
+                sizeof(hoop_line),
+                "Safe fit in %dx%d mm hoop (micro/long checks on)",
+                hoop_w / 10,
+                hoop_h / 10
+            );
+            hoop_color = pack_rgb_pixel(118U, 232U, 152U);
+        }
+    } else {
+        (void)snprintf(hoop_line, sizeof(hoop_line), "Hoop: Off | Micro <0.5mm & >12mm safety active");
+    }
+    draw_ui_text_vcentered(
+        canvas,
+        &state->ui_font,
+        layout.modal_left + pad + scale_ui_px(ui_scale, 10),
+        preview_top + scale_ui_px(ui_scale, 32),
+        scale_ui_px(ui_scale, 28),
+        hoop_line,
+        hoop_color
+    );
+    reset_canvas_clip(canvas);
+}
+
 static void render_draw_x_cursor_preview(
     PixelCanvas *canvas,
     const EditorState *state,
@@ -2984,6 +3541,7 @@ static uint64_t compute_view_signature(const EditorState *state, size_t max_visi
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->show_locks);
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->hoop_preset_index);
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->hoop_rotated);
+    hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->is_dragging_selection);
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)max_visible_stitches);
     return hash_value;
 }
@@ -3016,6 +3574,16 @@ static uint64_t compute_ui_chrome_signature(
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->active_color_block_index);
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->color_scroll_offset);
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->selected_segment_count);
+    hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->is_dragging_selection);
+    hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->scale_modal_open);
+    if (state->scale_modal_open) {
+        uint64_t bits_scale_pct = 0ULL;
+        memcpy(&bits_scale_pct, &state->scale_modal_percent, sizeof(bits_scale_pct));
+        hash_value = fnv1a_mix_u64(hash_value, bits_scale_pct);
+        hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->scale_active_field);
+        hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->scale_input_editing);
+        hash_value = fnv1a_mix_string(hash_value, state->scale_input_buffer);
+    }
     hash_value = fnv1a_mix_u64(hash_value, state->design_revision);
     hash_value = fnv1a_mix_u64(hash_value, state->design.geometry_revision);
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->is_dirty);
@@ -3091,7 +3659,9 @@ void render_editor_frame(PixelCanvas *canvas, EditorState *state) {
     }
 
     const bool any_modal_open =
-        state->strip_modal_open || state->palette_target != PALETTE_TARGET_NONE;
+        state->strip_modal_open ||
+        state->scale_modal_open ||
+        state->palette_target != PALETTE_TARGET_NONE;
     const bool show_start_screen = should_show_start_screen(state);
     const bool mouse_in_viewport = rect_contains_point(layout.viewport, state->mouse_screen_x, state->mouse_screen_y);
 
@@ -3150,6 +3720,7 @@ void render_editor_frame(PixelCanvas *canvas, EditorState *state) {
             .show_jumps = state->show_jumps,
             .show_locks = state->show_locks,
             .draw_overlays = true,
+            .dim_selection = state->is_dragging_selection,
             .world_offset_x = 0,
             .world_offset_y = 0,
             .keep_preview_mask = nullptr,
@@ -3236,7 +3807,8 @@ void render_editor_frame(PixelCanvas *canvas, EditorState *state) {
             }
         }
 
-        if (state->active_tool == TOOL_SELECT_ELEMENT &&
+        if (!state->is_dragging_selection &&
+            state->active_tool == TOOL_SELECT_ELEMENT &&
             state->hover_component_id < state->spatial_index.component_count &&
             state->spatial_index.valid &&
             state->spatial_index.component_chain_offsets != nullptr &&
@@ -3262,6 +3834,142 @@ void render_editor_frame(PixelCanvas *canvas, EditorState *state) {
                 );
                 union_overlay_rect(&has_curr_overlay, &curr_min_x, &curr_min_y, &curr_max_x, &curr_max_y, sub_min_x, sub_min_y, sub_max_x, sub_max_y);
             }
+        }
+
+        if (state->is_dragging_selection && state->drag_span_count > 0U && state->drag_spans != nullptr) {
+            DesignRenderParams drag_params = main_params;
+            drag_params.dim_selection = false;
+            drag_params.selection_mask = nullptr;
+            drag_params.selection_mask_length = 0U;
+            drag_params.keep_preview_mask = nullptr;
+            drag_params.keep_preview_mask_length = 0U;
+            drag_params.world_offset_x = state->drag_offset_x;
+            drag_params.world_offset_y = state->drag_offset_y;
+
+            int32_t sub_min_x = 0;
+            int32_t sub_min_y = 0;
+            int32_t sub_max_x = 0;
+            int32_t sub_max_y = 0;
+            render_segment_spans_overlay(
+                canvas,
+                &state->design,
+                &drag_params,
+                state->drag_spans,
+                state->drag_span_count,
+                state->drag_segment_count,
+                1U,
+                &sub_min_x,
+                &sub_min_y,
+                &sub_max_x,
+                &sub_max_y
+            );
+            union_overlay_rect(&has_curr_overlay, &curr_min_x, &curr_min_y, &curr_max_x, &curr_max_y, sub_min_x, sub_min_y, sub_max_x, sub_max_y);
+
+            const int32_t box_left = viewport_world_to_screen_x(
+                viewport,
+                state->camera,
+                state->drag_selection_bounds.minimum_x + state->drag_offset_x
+            );
+            const int32_t box_right = viewport_world_to_screen_x(
+                viewport,
+                state->camera,
+                state->drag_selection_bounds.maximum_x + state->drag_offset_x
+            );
+            const int32_t box_top = viewport_world_to_screen_y(
+                viewport,
+                state->camera,
+                state->drag_selection_bounds.minimum_y + state->drag_offset_y
+            );
+            const int32_t box_bottom = viewport_world_to_screen_y(
+                viewport,
+                state->camera,
+                state->drag_selection_bounds.maximum_y + state->drag_offset_y
+            );
+            uint32_t outline_color = pack_rgb_pixel(28U, 176U, 112U);
+            if (state->drag_free_mode) {
+                outline_color = pack_rgb_pixel(240U, 152U, 24U);
+            }
+            draw_rectangle_outline(
+                canvas,
+                box_left - 2,
+                box_top - 2,
+                box_right - box_left + 5,
+                box_bottom - box_top + 5,
+                outline_color,
+                6
+            );
+            union_overlay_rect(
+                &has_curr_overlay,
+                &curr_min_x,
+                &curr_min_y,
+                &curr_max_x,
+                &curr_max_y,
+                box_left - 3,
+                box_top - 3,
+                box_right + 4,
+                box_bottom + 4
+            );
+
+            int32_t pitch = state->grid.cross_pitch_units;
+            if (pitch < MIN_CROSS_PITCH_UNITS) {
+                pitch = DEFAULT_CROSS_PITCH_UNITS;
+            }
+            char delta_badge[64] = {};
+            if (state->drag_free_mode) {
+                (void)snprintf(
+                    delta_badge,
+                    sizeof(delta_badge),
+                    "Free %+.1f, %+.1fmm",
+                    (double)state->drag_offset_x * 0.1,
+                    (double)state->drag_offset_y * 0.1
+                );
+            } else {
+                const int32_t step_x = state->drag_offset_x / pitch;
+                const int32_t step_y = state->drag_offset_y / pitch;
+                (void)snprintf(
+                    delta_badge,
+                    sizeof(delta_badge),
+                    "%+d,%+dX | %+.1f,%+.1fmm",
+                    step_x,
+                    step_y,
+                    (double)state->drag_offset_x * 0.1,
+                    (double)state->drag_offset_y * 0.1
+                );
+            }
+            const double ui_scale = effective_ui_scale(state);
+            const int32_t badge_w =
+                measure_ui_text_width(&state->ui_font, delta_badge) + scale_ui_px(ui_scale, 14);
+            const int32_t badge_h = scale_ui_px(ui_scale, 24);
+            const int32_t badge_gap = scale_ui_px(ui_scale, 6);
+            int32_t badge_x = box_left;
+            int32_t badge_y = box_top - badge_h - badge_gap;
+            if (badge_y < viewport.top + badge_gap) {
+                badge_y = box_bottom + badge_gap;
+            }
+            if (badge_y + badge_h > viewport.top + viewport.height - badge_gap) {
+                badge_y = viewport.top + badge_gap;
+            }
+            if (badge_x < viewport.left + badge_gap) {
+                badge_x = viewport.left + badge_gap;
+            }
+            if (badge_x + badge_w > viewport.left + viewport.width - badge_gap) {
+                badge_x = viewport.left + viewport.width - badge_w - badge_gap;
+            }
+            draw_filled_rectangle(canvas, badge_x, badge_y, badge_w, badge_h, pack_rgb_pixel(22U, 26U, 34U));
+            draw_rectangle_outline(canvas, badge_x, badge_y, badge_w, badge_h, outline_color, 0);
+            const UiRect badge_rect = {badge_x, badge_y, badge_w, badge_h};
+            draw_ui_text_centered(canvas, &state->ui_font, badge_rect, delta_badge, pack_rgb_pixel(242U, 246U, 252U));
+            union_overlay_rect(
+                &has_curr_overlay,
+                &curr_min_x,
+                &curr_min_y,
+                &curr_max_x,
+                &curr_max_y,
+                badge_x - 1,
+                badge_y - 1,
+                badge_x + badge_w + 1,
+                badge_y + badge_h + 1
+            );
         }
     }
 
@@ -3387,6 +4095,7 @@ void render_editor_frame(PixelCanvas *canvas, EditorState *state) {
         render_right_panel(canvas, state, &layout);
         render_bottom_bar(canvas, state, &layout, total_stats);
         render_strip_modal(canvas, state);
+        render_scale_modal(canvas, state);
         render_palette_modal(canvas, state);
         union_overlay_rect(&has_dirty, &dirty_min_x, &dirty_min_y, &dirty_max_x, &dirty_max_y, 0, 0, canvas->width, canvas->height);
     }
@@ -3471,7 +4180,9 @@ void init_default_editor_state(EditorState *state) {
     state->camera.pixels_per_unit = 0.5;
     state->hover_seed_chain = SIZE_MAX;
     state->hover_component_id = SIZE_MAX;
+    state->drag_pending_chain = SIZE_MAX;
     state->hovered_palette_index = -1;
+    state->scale_modal_percent = 100.0;
     state->needs_redraw = true;
     set_status_message(state, "Ready | Open (Ctrl+O), Strip, Tab=Panel, or Drag & Drop");
 }
@@ -3484,6 +4195,9 @@ void free_editor_state(EditorState *state) {
     scratch_arena_free(&state->scratch);
     free_block_dedup_table(&state->block_dedup);
     clear_segment_selection(state);
+    free(state->drag_spans);
+    state->drag_spans = nullptr;
+    state->drag_span_capacity = 0U;
     clear_hover_preview(state);
     clear_floating_fragment(state);
     clear_live_preview(state);

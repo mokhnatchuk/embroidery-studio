@@ -67,6 +67,7 @@ static void reset_transient_input_state(EditorState *state) {
     state->strip_is_painting = false;
     state->strip_is_erasing = false;
     state->strip_stroke_pushed_undo = false;
+    editor_cancel_selection_drag(state);
 }
 
 static void init_host_dialog_filters(AppHost *host) {
@@ -701,6 +702,447 @@ static void open_strip_modal(EditorState *state) {
     state->needs_redraw = true;
 }
 
+static void apply_scaled_design_result(
+    AppHost *host,
+    EditorState *state,
+    StitchDesign *scaled,
+    const ScaleDesignReport *report,
+    const char *action_label,
+    int32_t canvas_width,
+    int32_t canvas_height
+) {
+    free_stitch_design(&state->design);
+    state->design = *scaled;
+    init_stitch_design(scaled);
+
+    CrossGridInfo next_grid = detect_cross_stitch_grid(&state->design);
+    if (report->cross_grid_quantized && report->target_cross_pitch_units >= MIN_CROSS_PITCH_UNITS) {
+        next_grid.cross_pitch_units = report->target_cross_pitch_units;
+    }
+    state->grid = next_grid;
+
+    clear_pending_discard(host);
+    editor_mark_design_changed(state, true);
+    (void)history_push(&state->history, &state->design);
+    clear_segment_selection(state);
+    clear_hover_preview(state);
+    clear_live_preview(state);
+    state->has_box_selection = false;
+    if (state->active_color_block_index >= state->design.block_count && state->design.block_count > 0U) {
+        state->active_color_block_index = state->design.block_count - 1U;
+    }
+    fit_camera_to_design(state, canvas_width, canvas_height);
+
+    const double width_mm =
+        (double)((int64_t)state->design.maximum_x - (int64_t)state->design.minimum_x) * 0.1;
+    const double height_mm =
+        (double)((int64_t)state->design.maximum_y - (int64_t)state->design.minimum_y) * 0.1;
+    char message[256] = {};
+    if (report->density_warning) {
+        (void)snprintf(
+            message,
+            sizeof(message),
+            "%s %.1fx%.1fmm (%.0f%%) | Warn: dense <1mm (-%zu micro, +%zu split)",
+            action_label,
+            width_mm,
+            height_mm,
+            report->applied_scale * 100.0,
+            report->filtered_micro_stitches,
+            report->subdivided_long_stitches
+        );
+    } else if (report->cross_grid_quantized) {
+        (void)snprintf(
+            message,
+            sizeof(message),
+            "%s %.1fx%.1fmm (%.0f%%, grid %.1fmm, -%zu micro, +%zu split)",
+            action_label,
+            width_mm,
+            height_mm,
+            report->applied_scale * 100.0,
+            (double)report->target_cross_pitch_units * 0.1,
+            report->filtered_micro_stitches,
+            report->subdivided_long_stitches
+        );
+    } else {
+        (void)snprintf(
+            message,
+            sizeof(message),
+            "%s %.1fx%.1fmm (%.0f%%, -%zu micro, +%zu split)",
+            action_label,
+            width_mm,
+            height_mm,
+            report->applied_scale * 100.0,
+            report->filtered_micro_stitches,
+            report->subdivided_long_stitches
+        );
+    }
+    set_status_message(state, message);
+}
+
+static void execute_fit_to_hoop(
+    AppHost *host,
+    EditorState *state,
+    int32_t canvas_width,
+    int32_t canvas_height
+) {
+    if (state->design.chain_count == 0U || !state->design.has_bounds) {
+        set_status_message(state, "Load or draw a design before Fit to Hoop");
+        return;
+    }
+    int32_t hoop_width = 0;
+    int32_t hoop_height = 0;
+    if (!get_hoop_dimensions(state->hoop_preset_index, state->hoop_rotated, &hoop_width, &hoop_height)) {
+        set_status_message(state, "Select a hoop preset first (click Off in right panel)");
+        return;
+    }
+
+    StitchDesign fitted = {};
+    ScaleDesignReport report = {};
+    if (!fit_design_to_hoop(
+            &state->design,
+            state->grid,
+            hoop_width,
+            hoop_height,
+            HOOP_SAFE_MARGIN_UNITS,
+            &fitted,
+            &report
+        )) {
+        free_stitch_design(&fitted);
+        set_status_message(state, "Failed to fit design to selected hoop");
+        return;
+    }
+
+    state->scale_modal_open = false;
+    char prefix[64] = {};
+    (void)snprintf(prefix, sizeof(prefix), "Fit %dx%dmm:", hoop_width / 10, hoop_height / 10);
+    apply_scaled_design_result(host, state, &fitted, &report, prefix, canvas_width, canvas_height);
+}
+
+static void commit_scale_modal_input(EditorState *state) {
+    if (!state->scale_input_editing) {
+        return;
+    }
+    state->scale_input_editing = false;
+    if (state->scale_input_buffer[0] == '\0') {
+        state->needs_redraw = true;
+        return;
+    }
+    char *parse_end = nullptr;
+    const double parsed = strtod(state->scale_input_buffer, &parse_end);
+    state->scale_input_buffer[0] = '\0';
+    if (parse_end == state->scale_input_buffer || !isfinite(parsed) || parsed <= 0.0) {
+        state->needs_redraw = true;
+        return;
+    }
+    if (state->scale_active_field == SCALE_FIELD_PERCENT) {
+        scale_modal_set_percent(state, parsed);
+    } else if (state->scale_active_field == SCALE_FIELD_WIDTH_MM) {
+        scale_modal_set_width_mm(state, parsed);
+    } else {
+        scale_modal_set_height_mm(state, parsed);
+    }
+}
+
+static void apply_scale_modal_transform(
+    AppHost *host,
+    EditorState *state,
+    int32_t canvas_width,
+    int32_t canvas_height
+) {
+    commit_scale_modal_input(state);
+    if (state->design.chain_count == 0U || !state->design.has_bounds) {
+        state->scale_modal_open = false;
+        state->needs_redraw = true;
+        return;
+    }
+
+    StitchDesign scaled = {};
+    ScaleDesignReport report = {};
+    if (!scale_stitch_design(
+            &state->design,
+            state->grid,
+            state->scale_modal_percent / 100.0,
+            false,
+            false,
+            &scaled,
+            &report
+        )) {
+        free_stitch_design(&scaled);
+        set_status_message(state, "Failed to scale design");
+        return;
+    }
+
+    state->scale_modal_open = false;
+    apply_scaled_design_result(host, state, &scaled, &report, "Scaled:", canvas_width, canvas_height);
+}
+
+static void adjust_scale_modal_field(EditorState *state, ScaleModalField field, double delta) {
+    commit_scale_modal_input(state);
+    state->scale_active_field = field;
+    if (field == SCALE_FIELD_PERCENT) {
+        scale_modal_set_percent(state, state->scale_modal_percent + delta);
+        return;
+    }
+    if (!state->design.has_bounds) {
+        return;
+    }
+    const double ratio = state->scale_modal_percent / 100.0;
+    if (field == SCALE_FIELD_WIDTH_MM) {
+        const double current_w_mm =
+            (double)((int64_t)state->design.maximum_x - (int64_t)state->design.minimum_x) * 0.1 * ratio;
+        scale_modal_set_width_mm(state, current_w_mm + delta);
+    } else {
+        const double current_h_mm =
+            (double)((int64_t)state->design.maximum_y - (int64_t)state->design.minimum_y) * 0.1 * ratio;
+        scale_modal_set_height_mm(state, current_h_mm + delta);
+    }
+}
+
+static void handle_scale_modal_command(
+    AppHost *host,
+    EditorState *state,
+    uint8_t command_id,
+    int32_t canvas_width,
+    int32_t canvas_height
+) {
+    switch (command_id) {
+        case SCALE_CMD_PCT_DEC_10:
+            adjust_scale_modal_field(state, SCALE_FIELD_PERCENT, -10.0);
+            break;
+        case SCALE_CMD_PCT_DEC_1:
+            adjust_scale_modal_field(state, SCALE_FIELD_PERCENT, -1.0);
+            break;
+        case SCALE_CMD_PCT_INC_1:
+            adjust_scale_modal_field(state, SCALE_FIELD_PERCENT, 1.0);
+            break;
+        case SCALE_CMD_PCT_INC_10:
+            adjust_scale_modal_field(state, SCALE_FIELD_PERCENT, 10.0);
+            break;
+        case SCALE_CMD_WIDTH_DEC_10:
+            adjust_scale_modal_field(state, SCALE_FIELD_WIDTH_MM, -10.0);
+            break;
+        case SCALE_CMD_WIDTH_DEC_1:
+            adjust_scale_modal_field(state, SCALE_FIELD_WIDTH_MM, -1.0);
+            break;
+        case SCALE_CMD_WIDTH_INC_1:
+            adjust_scale_modal_field(state, SCALE_FIELD_WIDTH_MM, 1.0);
+            break;
+        case SCALE_CMD_WIDTH_INC_10:
+            adjust_scale_modal_field(state, SCALE_FIELD_WIDTH_MM, 10.0);
+            break;
+        case SCALE_CMD_HEIGHT_DEC_10:
+            adjust_scale_modal_field(state, SCALE_FIELD_HEIGHT_MM, -10.0);
+            break;
+        case SCALE_CMD_HEIGHT_DEC_1:
+            adjust_scale_modal_field(state, SCALE_FIELD_HEIGHT_MM, -1.0);
+            break;
+        case SCALE_CMD_HEIGHT_INC_1:
+            adjust_scale_modal_field(state, SCALE_FIELD_HEIGHT_MM, 1.0);
+            break;
+        case SCALE_CMD_HEIGHT_INC_10:
+            adjust_scale_modal_field(state, SCALE_FIELD_HEIGHT_MM, 10.0);
+            break;
+        case SCALE_CMD_PRESET_50:
+            scale_modal_set_percent(state, 50.0);
+            break;
+        case SCALE_CMD_PRESET_75:
+            scale_modal_set_percent(state, 75.0);
+            break;
+        case SCALE_CMD_PRESET_90:
+            scale_modal_set_percent(state, 90.0);
+            break;
+        case SCALE_CMD_PRESET_100:
+            scale_modal_set_percent(state, 100.0);
+            break;
+        case SCALE_CMD_PRESET_110:
+            scale_modal_set_percent(state, 110.0);
+            break;
+        case SCALE_CMD_PRESET_125:
+            scale_modal_set_percent(state, 125.0);
+            break;
+        case SCALE_CMD_PRESET_150:
+            scale_modal_set_percent(state, 150.0);
+            break;
+        case SCALE_CMD_FOCUS_PCT:
+            commit_scale_modal_input(state);
+            state->scale_active_field = SCALE_FIELD_PERCENT;
+            state->needs_redraw = true;
+            break;
+        case SCALE_CMD_FOCUS_WIDTH:
+            commit_scale_modal_input(state);
+            state->scale_active_field = SCALE_FIELD_WIDTH_MM;
+            state->needs_redraw = true;
+            break;
+        case SCALE_CMD_FOCUS_HEIGHT:
+            commit_scale_modal_input(state);
+            state->scale_active_field = SCALE_FIELD_HEIGHT_MM;
+            state->needs_redraw = true;
+            break;
+        case SCALE_CMD_FIT_HOOP:
+            execute_fit_to_hoop(host, state, canvas_width, canvas_height);
+            break;
+        case SCALE_CMD_APPLY:
+            apply_scale_modal_transform(host, state, canvas_width, canvas_height);
+            break;
+        case SCALE_CMD_CANCEL:
+            state->scale_modal_open = false;
+            state->scale_input_editing = false;
+            state->scale_input_buffer[0] = '\0';
+            state->needs_redraw = true;
+            break;
+        default:
+            break;
+    }
+}
+
+static void handle_scale_modal_key_down(
+    AppHost *host,
+    EditorState *state,
+    const SDL_KeyboardEvent *key_event,
+    int32_t canvas_width,
+    int32_t canvas_height
+) {
+    const SDL_Keycode key_code = key_event->key;
+    const bool shift_held = ((unsigned int)key_event->mod & (unsigned int)SDL_KMOD_SHIFT) != 0U;
+
+    if (key_code == SDLK_ESCAPE) {
+        handle_scale_modal_command(host, state, SCALE_CMD_CANCEL, canvas_width, canvas_height);
+        return;
+    }
+    if (key_code == SDLK_RETURN || key_code == SDLK_KP_ENTER) {
+        apply_scale_modal_transform(host, state, canvas_width, canvas_height);
+        return;
+    }
+    if (key_code == SDLK_TAB) {
+        commit_scale_modal_input(state);
+        if (state->scale_active_field == SCALE_FIELD_PERCENT) {
+            state->scale_active_field = SCALE_FIELD_WIDTH_MM;
+        } else if (state->scale_active_field == SCALE_FIELD_WIDTH_MM) {
+            state->scale_active_field = SCALE_FIELD_HEIGHT_MM;
+        } else {
+            state->scale_active_field = SCALE_FIELD_PERCENT;
+        }
+        state->needs_redraw = true;
+        return;
+    }
+    if (key_code == SDLK_BACKSPACE) {
+        if (state->scale_input_editing) {
+            const size_t current_len = strlen(state->scale_input_buffer);
+            if (current_len > 0U) {
+                state->scale_input_buffer[current_len - 1U] = '\0';
+            }
+            if (state->scale_input_buffer[0] == '\0') {
+                state->scale_input_editing = false;
+            }
+            state->needs_redraw = true;
+        }
+        return;
+    }
+
+    char digit_char = '\0';
+    if (key_code >= SDLK_0 && key_code <= SDLK_9) {
+        digit_char = (char)('0' + (int)(key_code - SDLK_0));
+    } else if (key_code >= SDLK_KP_1 && key_code <= SDLK_KP_9) {
+        digit_char = (char)('1' + (int)(key_code - SDLK_KP_1));
+    } else if (key_code == SDLK_KP_0) {
+        digit_char = '0';
+    } else if (key_code == SDLK_PERIOD || key_code == SDLK_KP_PERIOD || key_code == SDLK_COMMA) {
+        digit_char = '.';
+    }
+    if (digit_char != '\0') {
+        if (!state->scale_input_editing) {
+            state->scale_input_editing = true;
+            state->scale_input_buffer[0] = '\0';
+        }
+        const size_t current_len = strlen(state->scale_input_buffer);
+        const bool already_has_dot = (strchr(state->scale_input_buffer, '.') != nullptr);
+        if (current_len + 1U < sizeof(state->scale_input_buffer) &&
+            !(digit_char == '.' && already_has_dot)) {
+            state->scale_input_buffer[current_len] = digit_char;
+            state->scale_input_buffer[current_len + 1U] = '\0';
+            state->needs_redraw = true;
+        }
+        return;
+    }
+
+    double step = 1.0;
+    if (shift_held) {
+        step = 10.0;
+    }
+    if (key_code == SDLK_UP || key_code == SDLK_RIGHT ||
+        key_code == SDLK_EQUALS || key_code == SDLK_KP_PLUS) {
+        adjust_scale_modal_field(state, state->scale_active_field, step);
+    } else if (key_code == SDLK_DOWN || key_code == SDLK_LEFT ||
+               key_code == SDLK_MINUS || key_code == SDLK_KP_MINUS) {
+        adjust_scale_modal_field(state, state->scale_active_field, -step);
+    }
+}
+
+static void commit_selection_drag(AppHost *host, EditorState *state) {
+    if (!state->is_dragging_selection) {
+        return;
+    }
+    const int32_t delta_x = state->drag_offset_x;
+    const int32_t delta_y = state->drag_offset_y;
+    const bool was_free = state->drag_free_mode;
+    editor_cancel_selection_drag(state);
+
+    if (delta_x == 0 && delta_y == 0) {
+        return;
+    }
+    if (state->selection_mask == nullptr || state->selected_segment_count == 0U) {
+        return;
+    }
+
+    StitchDesign shifted = {};
+    uint8_t *updated_mask = nullptr;
+    size_t updated_mask_length = 0U;
+    if (!shift_masked_segments(
+            &state->design,
+            state->selection_mask,
+            state->selection_mask_length,
+            delta_x,
+            delta_y,
+            &shifted,
+            &updated_mask,
+            &updated_mask_length
+        )) {
+        set_status_message(state, "Failed to move selection");
+        return;
+    }
+
+    free_stitch_design(&state->design);
+    state->design = shifted;
+    clear_pending_discard(host);
+    editor_mark_design_changed(state, true);
+    (void)history_push(&state->history, &state->design);
+    free(state->selection_mask);
+    state->selection_mask = updated_mask;
+    state->selection_mask_length = updated_mask_length;
+    recount_selected_segments(state);
+    clear_hover_preview(state);
+
+    char message[128] = {};
+    if (was_free) {
+        (void)snprintf(
+            message,
+            sizeof(message),
+            "Moved selection free (%+.1f, %+.1f mm)",
+            (double)delta_x * 0.1,
+            (double)delta_y * 0.1
+        );
+    } else {
+        (void)snprintf(
+            message,
+            sizeof(message),
+            "Moved selection on grid (%+.1f, %+.1f mm)",
+            (double)delta_x * 0.1,
+            (double)delta_y * 0.1
+        );
+    }
+    set_status_message(state, message);
+}
+
 static void execute_toolbar_command(
     AppHost *host,
     EditorState *state,
@@ -714,14 +1156,14 @@ static void execute_toolbar_command(
             state->has_box_selection = false;
             clear_live_preview(state);
             clear_hover_preview(state);
-            set_status_message(state, "Sel Elem: Click select, Shift+Click add, RMB/Del delete, Arrows move");
+            set_status_message(state, "Sel Elem: Click/box select, Drag move (Alt=free), Arrows, Del");
             break;
         case COMMAND_TOOL_SELECT_CROSS:
             state->active_tool = TOOL_SELECT_CROSS;
             state->has_box_selection = false;
             clear_live_preview(state);
             clear_hover_preview(state);
-            set_status_message(state, "Sel X: Click/drag cross, Shift+Click add, RMB/Del delete, Arrows move");
+            set_status_message(state, "Sel X: Click/box select, Drag selected (Alt=free), Arrows, Del");
             break;
         case COMMAND_TOOL_DRAW_CROSS:
             state->active_tool = TOOL_DRAW_CROSS;
@@ -873,6 +1315,10 @@ static void execute_toolbar_command(
             break;
         case COMMAND_UNDO:
             if (history_undo(&state->history, &state->design)) {
+                const CrossGridInfo restored_grid = detect_cross_stitch_grid(&state->design);
+                if (restored_grid.detected_from_design) {
+                    state->grid = restored_grid;
+                }
                 clear_pending_discard(host);
                 editor_mark_design_changed(state, true);
                 clear_segment_selection(state);
@@ -889,6 +1335,10 @@ static void execute_toolbar_command(
             break;
         case COMMAND_REDO:
             if (history_redo(&state->history, &state->design)) {
+                const CrossGridInfo restored_grid = detect_cross_stitch_grid(&state->design);
+                if (restored_grid.detected_from_design) {
+                    state->grid = restored_grid;
+                }
                 clear_pending_discard(host);
                 editor_mark_design_changed(state, true);
                 clear_segment_selection(state);
@@ -1010,6 +1460,16 @@ static void execute_toolbar_command(
             break;
         case COMMAND_FIT_VIEW:
             fit_camera_to_design(state, canvas_width, canvas_height);
+            break;
+        case COMMAND_OPEN_SCALE_MODAL:
+            if (state->design.chain_count == 0U || !state->design.has_bounds) {
+                set_status_message(state, "Load or draw a design before scaling");
+            } else {
+                scale_modal_open_for_design(state);
+            }
+            break;
+        case COMMAND_FIT_TO_HOOP:
+            execute_fit_to_hoop(host, state, canvas_width, canvas_height);
             break;
         default:
             break;
@@ -1559,14 +2019,25 @@ static void nudge_active_selection_or_fragment(
     EditorState *state,
     int32_t step_columns,
     int32_t step_rows,
-    bool shift_held
+    bool shift_held,
+    bool free_mode
 ) {
     int32_t pitch = state->grid.cross_pitch_units;
     if (pitch < MIN_CROSS_PITCH_UNITS) {
         pitch = DEFAULT_CROSS_PITCH_UNITS;
     }
-    const int32_t delta_x = step_columns * pitch;
-    const int32_t delta_y = step_rows * pitch;
+
+    int32_t step_units = pitch;
+    if (free_mode) {
+        step_units = 1;
+        if (shift_held) {
+            step_units = 5;
+        }
+    } else if (shift_held && (state->has_floating_fragment || state->selected_segment_count > 0U)) {
+        step_units = pitch * 5;
+    }
+    const int32_t delta_x = step_columns * step_units;
+    const int32_t delta_y = step_rows * step_units;
 
     if (state->has_floating_fragment) {
         state->floating_offset_x += delta_x;
@@ -1599,13 +2070,23 @@ static void nudge_active_selection_or_fragment(
             state->selection_mask_length = updated_mask_length;
             recount_selected_segments(state);
             clear_hover_preview(state);
-            set_status_message(state, "Shifted selection by 1 grid pitch");
+            char message[96] = {};
+            if (free_mode) {
+                (void)snprintf(message, sizeof(message), "Shifted selection %.1f mm (free)", (double)step_units * 0.1);
+            } else {
+                (void)snprintf(message, sizeof(message), "Shifted selection %.1f mm (grid)", (double)step_units * 0.1);
+            }
+            set_status_message(state, message);
         }
         return;
     }
 
     if (shift_held && state->design.chain_count > 0U) {
-        shift_design_center(&state->design, delta_x, delta_y);
+        int32_t center_step = pitch;
+        if (free_mode) {
+            center_step = 1;
+        }
+        shift_design_center(&state->design, step_columns * center_step, step_rows * center_step);
         clear_pending_discard(host);
         editor_mark_design_changed(state, true);
         (void)history_push(&state->history, &state->design);
@@ -1729,6 +2210,39 @@ static void handle_canvas_tool_mouse_down(
             if (pixel_radius > search_radius) {
                 search_radius = pixel_radius;
             }
+            if (!shift_held &&
+                state->selected_segment_count > 0U &&
+                state->selection_mask != nullptr &&
+                point_hits_selected_segment_indexed(
+                    &state->design,
+                    &state->spatial_index,
+                    state->selection_mask,
+                    state->selection_mask_length,
+                    world_x,
+                    world_y,
+                    search_radius
+                )) {
+                size_t clicked_chain = SIZE_MAX;
+                if (find_nearest_chain_at_point_indexed(
+                        &state->design,
+                        &state->spatial_index,
+                        world_x,
+                        world_y,
+                        search_radius,
+                        &clicked_chain
+                    )) {
+                    state->drag_pending_chain = clicked_chain;
+                } else {
+                    state->drag_pending_chain = SIZE_MAX;
+                }
+                state->selection_drag_pending = true;
+                state->drag_clicked_selected = true;
+                state->drag_start_screen_x = state->mouse_screen_x;
+                state->drag_start_screen_y = state->mouse_screen_y;
+                state->drag_start_world_x = world_x;
+                state->drag_start_world_y = world_y;
+                return;
+            }
             if (!find_nearest_chain_at_point_indexed(
                     &state->design,
                     &state->spatial_index,
@@ -1737,10 +2251,15 @@ static void handle_canvas_tool_mouse_down(
                     search_radius,
                     &picked_chain
                 )) {
-                if (!shift_held) {
-                    clear_segment_selection(state);
-                    set_status_message(state, "Selection cleared");
-                }
+                state->is_dragging_box = true;
+                state->has_box_selection = true;
+                state->box_start_x = world_x;
+                state->box_start_y = world_y;
+                state->box_end_x = world_x;
+                state->box_end_y = world_y;
+                state->drag_start_screen_x = state->mouse_screen_x;
+                state->drag_start_screen_y = state->mouse_screen_y;
+                state->needs_redraw = true;
                 return;
             }
             if (!ensure_selection_mask_allocated(state)) {
@@ -1758,8 +2277,17 @@ static void handle_canvas_tool_mouse_down(
                 shift_held
             );
             recount_selected_segments(state);
+            if (!shift_held && state->selected_segment_count > 0U) {
+                state->selection_drag_pending = true;
+                state->drag_clicked_selected = false;
+                state->drag_pending_chain = picked_chain;
+                state->drag_start_screen_x = state->mouse_screen_x;
+                state->drag_start_screen_y = state->mouse_screen_y;
+                state->drag_start_world_x = world_x;
+                state->drag_start_world_y = world_y;
+            }
             char message[128] = {};
-            (void)snprintf(message, sizeof(message), "Sel Elem: %zu segments | Del, Recolor, Arrows", state->selected_segment_count);
+            (void)snprintf(message, sizeof(message), "Sel Elem: %zu segs | Drag (Alt=free), Arrows, Del", state->selected_segment_count);
             set_status_message(state, message);
         }
         return;
@@ -1797,6 +2325,32 @@ static void handle_canvas_tool_mouse_down(
             return;
         }
         if (mouse_button == SDL_BUTTON_LEFT) {
+            int32_t search_radius = state->grid.cross_pitch_units;
+            const int32_t pixel_radius = (int32_t)llround(12.0 / state->camera.pixels_per_unit);
+            if (pixel_radius > search_radius) {
+                search_radius = pixel_radius;
+            }
+            if (!shift_held &&
+                state->selected_segment_count > 0U &&
+                state->selection_mask != nullptr &&
+                point_hits_selected_segment_indexed(
+                    &state->design,
+                    &state->spatial_index,
+                    state->selection_mask,
+                    state->selection_mask_length,
+                    world_x,
+                    world_y,
+                    search_radius
+                )) {
+                state->selection_drag_pending = true;
+                state->drag_clicked_selected = true;
+                state->drag_pending_chain = SIZE_MAX;
+                state->drag_start_screen_x = state->mouse_screen_x;
+                state->drag_start_screen_y = state->mouse_screen_y;
+                state->drag_start_world_x = world_x;
+                state->drag_start_world_y = world_y;
+                return;
+            }
             state->is_dragging_box = true;
             state->has_box_selection = true;
             state->box_start_x = world_x;
@@ -1894,6 +2448,36 @@ static void handle_mouse_button_down(
         return;
     }
 
+    if (state->scale_modal_open) {
+        const ScaleModalLayout layout = compute_scale_modal_layout(state, canvas_width, canvas_height);
+        if (button_event->button == SDL_BUTTON_LEFT) {
+            if (!point_is_in_box(
+                    mouse_x,
+                    mouse_y,
+                    layout.modal_left,
+                    layout.modal_top,
+                    layout.modal_width,
+                    layout.modal_height
+                )) {
+                handle_scale_modal_command(host, state, SCALE_CMD_CANCEL, canvas_width, canvas_height);
+                return;
+            }
+            const uint8_t command_id = hit_test_scale_modal_button(&layout, mouse_x, mouse_y);
+            if (command_id != SCALE_CMD_NONE) {
+                handle_scale_modal_command(host, state, command_id, canvas_width, canvas_height);
+            }
+        } else if (button_event->button == SDL_BUTTON_RIGHT) {
+            handle_scale_modal_command(host, state, SCALE_CMD_CANCEL, canvas_width, canvas_height);
+        }
+        return;
+    }
+
+    if (state->is_dragging_selection && button_event->button == SDL_BUTTON_RIGHT) {
+        editor_cancel_selection_drag(state);
+        set_status_message(state, "Canceled selection move");
+        return;
+    }
+
     const EditorLayout layout = compute_editor_layout(state, canvas_width, canvas_height);
     if (button_event->button == SDL_BUTTON_LEFT) {
         const uint8_t command_id = hit_test_editor_buttons(&layout, mouse_x, mouse_y);
@@ -1972,7 +2556,7 @@ static void handle_mouse_button_down(
 }
 
 static void handle_mouse_button_up(
-    const AppHost *host,
+    AppHost *host,
     EditorState *state,
     const SDL_MouseButtonEvent *button_event,
     int32_t canvas_width,
@@ -1991,6 +2575,9 @@ static void handle_mouse_button_up(
         state->strip_stroke_pushed_undo = false;
         return;
     }
+    if (state->scale_modal_open) {
+        return;
+    }
     if (state->is_dragging_slider && button_event->button == SDL_BUTTON_LEFT) {
         state->is_dragging_slider = false;
         return;
@@ -2007,6 +2594,54 @@ static void handle_mouse_button_up(
         state->draw_stroke_pushed_undo = false;
         return;
     }
+    if (state->is_dragging_selection && button_event->button == SDL_BUTTON_LEFT) {
+        commit_selection_drag(host, state);
+        return;
+    }
+    if (state->selection_drag_pending && button_event->button == SDL_BUTTON_LEFT) {
+        const bool clicked_selected = state->drag_clicked_selected;
+        const size_t pending_chain = state->drag_pending_chain;
+        state->selection_drag_pending = false;
+        state->drag_clicked_selected = false;
+        state->drag_pending_chain = SIZE_MAX;
+        if (clicked_selected && ensure_selection_mask_allocated(state)) {
+            editor_ensure_spatial_index(state);
+            memset(state->selection_mask, 0, state->selection_mask_length);
+            if (state->active_tool == TOOL_SELECT_ELEMENT && pending_chain < state->design.chain_count) {
+                (void)select_connected_element_in_mask_indexed(
+                    &state->design,
+                    &state->spatial_index,
+                    pending_chain,
+                    state->selection_mask,
+                    state->selection_mask_length,
+                    false
+                );
+            } else if (state->active_tool == TOOL_SELECT_CROSS) {
+                const int32_t world_x = editor_screen_to_world_x(state, canvas_width, canvas_height, mouse_x);
+                const int32_t world_y = editor_screen_to_world_y(state, canvas_width, canvas_height, mouse_y);
+                bool snapped = false;
+                const CutRectangle cross_box = resolve_cross_box_at_point_indexed(
+                    &state->design,
+                    &state->spatial_index,
+                    state->grid,
+                    world_x,
+                    world_y,
+                    &snapped
+                );
+                (void)select_cross_box_in_mask_indexed(
+                    &state->design,
+                    &state->spatial_index,
+                    cross_box,
+                    state->selection_mask,
+                    state->selection_mask_length,
+                    false
+                );
+            }
+            recount_selected_segments(state);
+            state->needs_redraw = true;
+        }
+        return;
+    }
     if (!state->is_dragging_box || button_event->button != SDL_BUTTON_LEFT) {
         return;
     }
@@ -2014,6 +2649,54 @@ static void handle_mouse_button_up(
 
     const int32_t world_x = editor_screen_to_world_x(state, canvas_width, canvas_height, mouse_x);
     const int32_t world_y = editor_screen_to_world_y(state, canvas_width, canvas_height, mouse_y);
+
+    if (state->active_tool == TOOL_SELECT_ELEMENT) {
+        state->has_box_selection = false;
+        int32_t screen_delta_x = mouse_x - state->drag_start_screen_x;
+        if (screen_delta_x < 0) {
+            screen_delta_x = -screen_delta_x;
+        }
+        int32_t screen_delta_y = mouse_y - state->drag_start_screen_y;
+        if (screen_delta_y < 0) {
+            screen_delta_y = -screen_delta_y;
+        }
+        if (screen_delta_x < 4 && screen_delta_y < 4) {
+            if (!shift_held) {
+                clear_segment_selection(state);
+                set_status_message(state, "Selection cleared");
+            }
+            return;
+        }
+        if (!ensure_selection_mask_allocated(state)) {
+            return;
+        }
+        if (!shift_held) {
+            memset(state->selection_mask, 0, state->selection_mask_length);
+        }
+        const CutRectangle selection_box = {
+            state->box_start_x,
+            state->box_start_y,
+            state->box_end_x,
+            state->box_end_y
+        };
+        (void)select_segments_in_rectangle_mask(
+            &state->design,
+            state->grid,
+            selection_box,
+            state->selection_mask,
+            state->selection_mask_length
+        );
+        recount_selected_segments(state);
+        char message[128] = {};
+        (void)snprintf(
+            message,
+            sizeof(message),
+            "Selected area: %zu segs | Drag (Alt=free), Arrows, Del",
+            state->selected_segment_count
+        );
+        set_status_message(state, message);
+        return;
+    }
 
     if (state->active_tool == TOOL_SELECT_CROSS) {
         state->has_box_selection = false;
@@ -2052,11 +2735,11 @@ static void handle_mouse_button_up(
             );
         } else {
             const CutRectangle selection_box = {state->box_start_x, state->box_start_y, state->box_end_x, state->box_end_y};
-            (void)select_crosses_in_rectangle_mask(&state->design, state->grid, selection_box, state->selection_mask, state->selection_mask_length);
+            (void)select_segments_in_rectangle_mask(&state->design, state->grid, selection_box, state->selection_mask, state->selection_mask_length);
         }
         recount_selected_segments(state);
         char message[128] = {};
-        (void)snprintf(message, sizeof(message), "Sel X: %zu segments | Del, Recolor, Arrows", state->selected_segment_count);
+        (void)snprintf(message, sizeof(message), "Sel X: %zu segs | Drag (Alt=free), Arrows, Del", state->selected_segment_count);
         set_status_message(state, message);
         return;
     }
@@ -2114,6 +2797,11 @@ static void handle_mouse_motion(
         return;
     }
 
+    if (state->scale_modal_open) {
+        state->needs_redraw = true;
+        return;
+    }
+
     if (state->is_dragging_slider) {
         const EditorLayout layout = compute_editor_layout(state, canvas_width, canvas_height);
         update_slider_from_layout(state, &layout, mouse_x);
@@ -2133,10 +2821,45 @@ static void handle_mouse_motion(
 
     const int32_t world_x = editor_screen_to_world_x(state, canvas_width, canvas_height, mouse_x);
     const int32_t world_y = editor_screen_to_world_y(state, canvas_width, canvas_height, mouse_y);
+    const unsigned int motion_mod = (unsigned int)SDL_GetModState();
+    const bool free_mode =
+        (motion_mod & ((unsigned int)SDL_KMOD_ALT | (unsigned int)SDL_KMOD_CTRL)) != 0U;
+    const bool shift_held = (motion_mod & (unsigned int)SDL_KMOD_SHIFT) != 0U;
+
+    if (state->is_dragging_selection) {
+        editor_update_selection_drag(state, world_x, world_y, free_mode, shift_held);
+        return;
+    }
+    if (state->selection_drag_pending) {
+        int32_t move_x = mouse_x - state->drag_start_screen_x;
+        if (move_x < 0) {
+            move_x = -move_x;
+        }
+        int32_t move_y = mouse_y - state->drag_start_screen_y;
+        if (move_y < 0) {
+            move_y = -move_y;
+        }
+        if (move_x >= 4 || move_y >= 4) {
+            if (editor_begin_selection_drag(state, state->drag_start_world_x, state->drag_start_world_y)) {
+                editor_update_selection_drag(state, world_x, world_y, free_mode, shift_held);
+            } else {
+                state->selection_drag_pending = false;
+            }
+        }
+        return;
+    }
 
     if (state->has_floating_fragment) {
         const int32_t pitch = state->grid.cross_pitch_units;
-        if (state->floating_is_grid_origin_aligned) {
+        if (free_mode) {
+            if (state->floating_is_grid_origin_aligned) {
+                state->floating_offset_x = world_x;
+                state->floating_offset_y = world_y;
+            } else {
+                state->floating_offset_x = world_x - state->floating_anchor_x;
+                state->floating_offset_y = world_y - state->floating_anchor_y;
+            }
+        } else if (state->floating_is_grid_origin_aligned) {
             const int32_t phase_x = state->grid.grid_origin_x - state->floating_base_origin_x;
             const int32_t phase_y = state->grid.grid_origin_y - state->floating_base_origin_y;
             state->floating_offset_x = snap_coordinate_to_grid(world_x, phase_x, pitch);
@@ -2155,8 +2878,7 @@ static void handle_mouse_motion(
     }
 
     if (state->is_dragging_box) {
-        const bool shift_held = ((unsigned int)SDL_GetModState() & (unsigned int)SDL_KMOD_SHIFT) != 0U;
-        if (state->active_tool == TOOL_SELECT_CROSS || !shift_held) {
+        if (state->active_tool == TOOL_SELECT_CROSS || state->active_tool == TOOL_SELECT_ELEMENT || !shift_held) {
             state->box_end_x = world_x;
             state->box_end_y = world_y;
         } else {
@@ -2188,7 +2910,7 @@ static void handle_mouse_wheel(
     int32_t canvas_width,
     int32_t canvas_height
 ) {
-    if (state->palette_target != PALETTE_TARGET_NONE || state->strip_modal_open) {
+    if (state->palette_target != PALETTE_TARGET_NONE || state->strip_modal_open || state->scale_modal_open) {
         return;
     }
 
@@ -2250,12 +2972,32 @@ static void handle_key_down(
     const unsigned int key_mod = (unsigned int)key_event->mod;
     const bool ctrl_held = (key_mod & (unsigned int)SDL_KMOD_CTRL) != 0U;
     const bool shift_held = (key_mod & (unsigned int)SDL_KMOD_SHIFT) != 0U;
+    const bool alt_held = (key_mod & (unsigned int)SDL_KMOD_ALT) != 0U;
 
     if (state->palette_target != PALETTE_TARGET_NONE) {
         if (key_code == SDLK_ESCAPE) {
             state->palette_target = PALETTE_TARGET_NONE;
             state->needs_redraw = true;
         }
+        return;
+    }
+
+    if (state->scale_modal_open) {
+        handle_scale_modal_key_down(host, state, key_event, canvas_width, canvas_height);
+        return;
+    }
+
+    if (state->is_dragging_selection &&
+        (key_code == SDLK_LALT || key_code == SDLK_RALT ||
+         key_code == SDLK_LCTRL || key_code == SDLK_RCTRL ||
+         key_code == SDLK_LSHIFT || key_code == SDLK_RSHIFT)) {
+        const int32_t world_x = editor_screen_to_world_x(state, canvas_width, canvas_height, state->mouse_screen_x);
+        const int32_t world_y = editor_screen_to_world_y(state, canvas_width, canvas_height, state->mouse_screen_y);
+        const bool drag_free = alt_held || ctrl_held ||
+                               key_code == SDLK_LALT || key_code == SDLK_RALT ||
+                               key_code == SDLK_LCTRL || key_code == SDLK_RCTRL;
+        const bool drag_axis = shift_held || key_code == SDLK_LSHIFT || key_code == SDLK_RSHIFT;
+        editor_update_selection_drag(state, world_x, world_y, drag_free, drag_axis);
         return;
     }
 
@@ -2356,7 +3098,14 @@ static void handle_key_down(
             execute_toolbar_command(host, state, COMMAND_TOGGLE_LOCKS, canvas_width, canvas_height);
             break;
         case SDLK_F:
-            execute_toolbar_command(host, state, COMMAND_FIT_VIEW, canvas_width, canvas_height);
+            if (shift_held) {
+                execute_toolbar_command(host, state, COMMAND_FIT_TO_HOOP, canvas_width, canvas_height);
+            } else {
+                execute_toolbar_command(host, state, COMMAND_FIT_VIEW, canvas_width, canvas_height);
+            }
+            break;
+        case SDLK_S:
+            execute_toolbar_command(host, state, COMMAND_OPEN_SCALE_MODAL, canvas_width, canvas_height);
             break;
         case SDLK_R:
             execute_toolbar_command(host, state, COMMAND_ROTATE_90, canvas_width, canvas_height);
@@ -2393,7 +3142,10 @@ static void handle_key_down(
             break;
         case SDLK_ESCAPE:
             clear_pending_discard(host);
-            if (state->has_floating_fragment) {
+            if (state->is_dragging_selection || state->selection_drag_pending) {
+                editor_cancel_selection_drag(state);
+                set_status_message(state, "Canceled selection move");
+            } else if (state->has_floating_fragment) {
                 clear_floating_fragment(state);
                 set_status_message(state, "Canceled floating fragment");
             } else if (state->has_box_selection) {
@@ -2407,16 +3159,16 @@ static void handle_key_down(
             }
             break;
         case SDLK_LEFT:
-            nudge_active_selection_or_fragment(host, state, -1, 0, shift_held);
+            nudge_active_selection_or_fragment(host, state, -1, 0, shift_held, alt_held || ctrl_held);
             break;
         case SDLK_RIGHT:
-            nudge_active_selection_or_fragment(host, state, 1, 0, shift_held);
+            nudge_active_selection_or_fragment(host, state, 1, 0, shift_held, alt_held || ctrl_held);
             break;
         case SDLK_UP:
-            nudge_active_selection_or_fragment(host, state, 0, -1, shift_held);
+            nudge_active_selection_or_fragment(host, state, 0, -1, shift_held, alt_held || ctrl_held);
             break;
         case SDLK_DOWN:
-            nudge_active_selection_or_fragment(host, state, 0, 1, shift_held);
+            nudge_active_selection_or_fragment(host, state, 0, 1, shift_held, alt_held || ctrl_held);
             break;
         default:
             break;
@@ -2669,6 +3421,27 @@ int main(int argument_count, char **argument_values) {
                     case SDL_EVENT_KEY_UP:
                         if (event.key.key == SDLK_SPACE) {
                             state.space_is_held = false;
+                        } else if (state.is_dragging_selection &&
+                                   (event.key.key == SDLK_LALT || event.key.key == SDLK_RALT ||
+                                    event.key.key == SDLK_LCTRL || event.key.key == SDLK_RCTRL ||
+                                    event.key.key == SDLK_LSHIFT || event.key.key == SDLK_RSHIFT)) {
+                            const unsigned int up_mod = (unsigned int)SDL_GetModState();
+                            const bool up_free =
+                                (up_mod & ((unsigned int)SDL_KMOD_ALT | (unsigned int)SDL_KMOD_CTRL)) != 0U;
+                            const bool up_axis = (up_mod & (unsigned int)SDL_KMOD_SHIFT) != 0U;
+                            const int32_t world_x = editor_screen_to_world_x(
+                                &state,
+                                host.canvas.width,
+                                host.canvas.height,
+                                state.mouse_screen_x
+                            );
+                            const int32_t world_y = editor_screen_to_world_y(
+                                &state,
+                                host.canvas.width,
+                                host.canvas.height,
+                                state.mouse_screen_y
+                            );
+                            editor_update_selection_drag(&state, world_x, world_y, up_free, up_axis);
                         }
                         break;
                     default:

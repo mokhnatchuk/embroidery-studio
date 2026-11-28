@@ -22,8 +22,9 @@ constexpr int32_t BOTTOM_BAR_HEIGHT = 60;
 constexpr int32_t COLOR_ROW_HEIGHT = 36;
 constexpr size_t MAX_TOP_BUTTONS = 16U;
 constexpr size_t MAX_RAIL_BUTTONS = 20U;
-constexpr size_t MAX_PROP_BUTTONS = 20U;
+constexpr size_t MAX_PROP_BUTTONS = 24U;
 constexpr size_t MAX_STRIP_BUTTONS = 36U;
+constexpr size_t MAX_SCALE_BUTTONS = 32U;
 constexpr size_t MAX_STRIP_HISTORY_STATES = 16U;
 constexpr size_t OPEN_DIALOG_FILTER_COUNT = 2U;
 constexpr size_t SAVE_DIALOG_FILTER_COUNT = 3U;
@@ -118,8 +119,45 @@ typedef enum : uint8_t {
     COMMAND_CYCLE_VIEW_MODE = 34U,
     COMMAND_CYCLE_THREAD_THICKNESS = 35U,
     COMMAND_TOGGLE_RIGHT_PANEL = 36U,
-    COMMAND_ADD_COLOR_BLOCK = 37U
+    COMMAND_ADD_COLOR_BLOCK = 37U,
+    COMMAND_OPEN_SCALE_MODAL = 38U,
+    COMMAND_FIT_TO_HOOP = 39U
 } ToolbarCommand;
+
+typedef enum : uint8_t {
+    SCALE_FIELD_PERCENT = 0U,
+    SCALE_FIELD_WIDTH_MM = 1U,
+    SCALE_FIELD_HEIGHT_MM = 2U
+} ScaleModalField;
+
+typedef enum : uint8_t {
+    SCALE_CMD_NONE = 0U,
+    SCALE_CMD_PCT_DEC_10 = 1U,
+    SCALE_CMD_PCT_DEC_1 = 2U,
+    SCALE_CMD_PCT_INC_1 = 3U,
+    SCALE_CMD_PCT_INC_10 = 4U,
+    SCALE_CMD_WIDTH_DEC_10 = 5U,
+    SCALE_CMD_WIDTH_DEC_1 = 6U,
+    SCALE_CMD_WIDTH_INC_1 = 7U,
+    SCALE_CMD_WIDTH_INC_10 = 8U,
+    SCALE_CMD_HEIGHT_DEC_10 = 9U,
+    SCALE_CMD_HEIGHT_DEC_1 = 10U,
+    SCALE_CMD_HEIGHT_INC_1 = 11U,
+    SCALE_CMD_HEIGHT_INC_10 = 12U,
+    SCALE_CMD_PRESET_50 = 13U,
+    SCALE_CMD_PRESET_75 = 14U,
+    SCALE_CMD_PRESET_90 = 15U,
+    SCALE_CMD_PRESET_100 = 16U,
+    SCALE_CMD_PRESET_110 = 17U,
+    SCALE_CMD_PRESET_125 = 18U,
+    SCALE_CMD_PRESET_150 = 19U,
+    SCALE_CMD_FOCUS_PCT = 20U,
+    SCALE_CMD_FOCUS_WIDTH = 21U,
+    SCALE_CMD_FOCUS_HEIGHT = 22U,
+    SCALE_CMD_FIT_HOOP = 23U,
+    SCALE_CMD_APPLY = 24U,
+    SCALE_CMD_CANCEL = 25U
+} ScaleCommand;
 
 typedef enum : uint8_t {
     STRIP_CMD_NONE = 0U,
@@ -241,6 +279,15 @@ typedef struct {
 } StartScreenLayout;
 
 typedef struct {
+    int32_t modal_left;
+    int32_t modal_top;
+    int32_t modal_width;
+    int32_t modal_height;
+    UiButton buttons[MAX_SCALE_BUTTONS];
+    size_t button_count;
+} ScaleModalLayout;
+
+typedef struct {
     char current_file_path[MAX_PATH_BUFFER];
     bool has_file_path;
     StitchDesign design;
@@ -266,6 +313,24 @@ typedef struct {
     uint8_t *selection_mask;
     size_t selection_mask_length;
     size_t selected_segment_count;
+
+    /* Live zero-alloc mouse drag state for selected segments. */
+    DragSegmentSpan *drag_spans;
+    size_t drag_span_count;
+    size_t drag_span_capacity;
+    size_t drag_segment_count;
+    CutRectangle drag_selection_bounds;
+    bool selection_drag_pending;
+    bool drag_clicked_selected;
+    size_t drag_pending_chain;
+    bool is_dragging_selection;
+    bool drag_free_mode;
+    int32_t drag_start_screen_x;
+    int32_t drag_start_screen_y;
+    int32_t drag_start_world_x;
+    int32_t drag_start_world_y;
+    int32_t drag_offset_x;
+    int32_t drag_offset_y;
 
     uint8_t *hover_mask;
     size_t hover_mask_length;
@@ -336,6 +401,12 @@ typedef struct {
     bool strip_is_painting;
     bool strip_is_erasing;
     bool strip_stroke_pushed_undo;
+
+    bool scale_modal_open;
+    double scale_modal_percent;
+    ScaleModalField scale_active_field;
+    char scale_input_buffer[16];
+    bool scale_input_editing;
 
     char status_message[256];
     bool needs_redraw;
@@ -408,6 +479,23 @@ void clear_floating_fragment(EditorState *state);
 void clear_live_preview(EditorState *state);
 bool ensure_selection_mask_allocated(EditorState *state);
 void recount_selected_segments(EditorState *state);
+bool editor_begin_selection_drag(
+    EditorState *state,
+    int32_t start_world_x,
+    int32_t start_world_y
+);
+void editor_update_selection_drag(
+    EditorState *state,
+    int32_t current_world_x,
+    int32_t current_world_y,
+    bool free_mode,
+    bool axis_lock
+);
+void editor_cancel_selection_drag(EditorState *state);
+void scale_modal_open_for_design(EditorState *state);
+void scale_modal_set_percent(EditorState *state, double percent);
+void scale_modal_set_width_mm(EditorState *state, double target_width_mm);
+void scale_modal_set_height_mm(EditorState *state, double target_height_mm);
 void strip_history_push(EditorState *state);
 
 EditorLayout compute_editor_layout(
@@ -469,6 +557,11 @@ StripModalLayout compute_strip_modal_layout(
     int32_t window_width,
     int32_t window_height
 );
+ScaleModalLayout compute_scale_modal_layout(
+    const EditorState *state,
+    int32_t window_width,
+    int32_t window_height
+);
 
 uint8_t hit_test_editor_buttons(const EditorLayout *layout, int32_t mouse_x, int32_t mouse_y);
 bool hit_test_slider_layout(const EditorLayout *layout, int32_t mouse_x, int32_t mouse_y);
@@ -489,6 +582,11 @@ bool hit_test_palette_modal(
 );
 uint8_t hit_test_strip_modal_button(
     const StripModalLayout *layout,
+    int32_t mouse_x,
+    int32_t mouse_y
+);
+uint8_t hit_test_scale_modal_button(
+    const ScaleModalLayout *layout,
     int32_t mouse_x,
     int32_t mouse_y
 );

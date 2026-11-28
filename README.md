@@ -23,14 +23,18 @@ Runs natively on Wayland and X11 with HiDPI scaling, a fast cached software fram
   - Live drag dimensions badge (in mm and crosses), bottom stitch simulator (`0–100%`), and unsaved-changes guard on `Open` / `Quit`
 - **Native system file dialogs:** `Open`, `Merge`, and `Save As` use SDL3 native file dialogs (XDG Desktop Portal on Linux), plus drag-and-drop and CLI loading
 - **Cross-stitch editing tools:**
-  - `Sel Elem`: connected-component selection, recolor, arrow-key grid nudge, delete
-  - `Sel X`: single-cross click or rectangle selection and locked deletion
+  - `Sel Elem`: connected-component or marquee-area selection, live mouse drag (grid-snapped by default, `Alt`/`Ctrl` for free `0.1 mm` shift, `Shift` for axis lock), arrow-key precision nudge, recolor, and locked delete
+  - `Sel X`: single-cross click or rectangle area selection, live mouse drag of selected crosses, arrow-key nudge, and locked deletion
   - `Draw X`: click-and-drag cross painting snapped to grid (`1x–6x` passes)
-  - `Strip`: built-in repeating border/strip pattern designer (`Insert` onto canvas or export directly to `.jef`)
+  - `Strip`: built-in repeating border/strip pattern designer (`Insert` onto canvas or export directly to `.jef`/`.pes`)
   - `Crop` & `Cut`: exact midpoint + atomic cross-cluster cropping and cutout with live dimmed preview
   - `Split V` / `Split H`: split large designs vertically or horizontally for multi-hoop stitching
-  - `Clone` & `Merge`: clone regions or drop/merge external `.jef`/`.pes`/`.pec`/`.dst` fragments snapped to grid
-- **Standard hoop overlays:** `140x140 mm`, `140x200 mm`, `200x200 mm`, `200x280 mm`, `200x360 mm` with 90° rotation and out-of-hoop warning
+  - `Clone` & `Merge`: clone regions or drop/merge external `.jef`/`.pes`/`.pec`/`.dst` fragments snapped to grid (hold `Alt`/`Ctrl` for free placement)
+- **Safe proportional scaling & `Fit to Hoop`:**
+  - `Scale` dialog (`S`) scales proportionally by percentage (`%`) or target `Width` / `Height` in millimeters with live result & hoop-fit preview
+  - One-click `FitHoop` (`Shift+F`) scales and centers the design inside the active hoop with a `5.0 mm` safety margin per side
+  - Embroidery-safe geometry pipeline: quantizes cross-stitch pitch to exact integer grid steps so cross diagonals never skew, filters dangerous interior micro-stitches (`< 0.5 mm`), subdivides stitches exceeding `12.0 mm` (safe limit for Janome & Brother), and preserves crisp `0.4 mm` tie-in/tie-off lock stitches
+- **Standard hoop overlays & overflow alerts:** `140x140 mm`, `140x200 mm`, `200x200 mm`, `200x280 mm`, `200x360 mm` with 90° rotation, bold red hoop corner brackets, danger-highlighted `Hoop`/`FitHoop` controls, and exact `+mm` out-of-hoop overflow badge
 
 ## Supported Formats
 
@@ -95,8 +99,8 @@ embroidery-studio [design.jef]
 | `View:Thread` | Thick rounded thread capsules scaled by zoom (`0.35` / `0.45` / `0.60 mm`) |
 | `View:Blocks` | Crisp embroidery chart squares (deduplicated passes + backstitch contours) |
 | `View:Line` | Fast 1-pixel stitch line view |
-| `Elem` (`Sel Elem`) | Select connected element, recolor, move on grid, or delete |
-| `SelX` (`Sel X`) | Select individual crosses (click or drag box) |
+| `Elem` (`Sel Elem`) | Select connected element or drag box, move via mouse drag / arrows, recolor, or delete |
+| `SelX` (`Sel X`) | Select individual crosses or rectangular area, drag selected crosses, recolor, or delete |
 | `Draw` (`Draw X`) | Paint new crosses snapped to pitch and pass count (`1x..6x`) |
 | `Strip` | Open repeating ornamental strip builder (`Insert`, `SaveAs`, `SaveJEF`) |
 | `Crop` / `Cut` | Keep only inside box (`Crop`) or cut out inside box (`Cut`) with live preview |
@@ -120,7 +124,9 @@ embroidery-studio [design.jef]
 | `8` / `9` | `Clone` / `Pick` |
 | `Enter` | Apply active `Crop` / `Cut` / `Split` or place floating fragment (`Shift+Enter` to keep stamping) |
 | `Delete` / `Backspace` | Delete selected crosses / element |
-| `Arrow keys` | Nudge selected element or floating fragment by 1 grid pitch (`Shift+Arrows` shifts design center when nothing is selected) |
+| `Drag selected` (`Sel Elem` / `Sel X`) | Live zero-alloc move snapped to cross grid (`Alt`/`Ctrl` = free `0.1 mm` shift, `Shift` = lock X/Y axis, `Esc`/RMB = cancel) |
+| `Arrow keys` | Nudge selection or floating fragment by 1 grid pitch (`Shift+Arrows` = 5 pitches, `Alt`/`Ctrl+Arrows` = free `0.1 mm` step; `Shift+Arrows` with no selection shifts design center) |
+| `S` / `Shift+F` | Open proportional **Scale** modal (`%` / `mm`) / one-click **Fit to Hoop** (`5 mm` safe margin) |
 | `R` / `H` / `V` / `C` | Rotate 90° / Flip X / Flip Y / Center design |
 | `G` / `J` / `L` | Toggle Grid / Jumps / Locks |
 | `F` | Fit design to viewport |

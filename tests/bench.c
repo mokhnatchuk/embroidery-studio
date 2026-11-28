@@ -8,6 +8,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 /* Link-time allocation counter (--wrap=malloc/calloc/realloc) for zero-alloc verification. */
@@ -236,6 +237,77 @@ int main(int argument_count, char **argument_values) {
     const size_t cut_mask_allocs = g_allocation_count;
     g_count_allocations = false;
 
+    /* 4. Benchmark live Selection Drag on 200k+ stitches (strict 0 allocs & < 1 ms per frame). */
+    state.has_box_selection = false;
+    clear_live_preview(&state);
+    state.active_tool = TOOL_SELECT_ELEMENT;
+    if (!ensure_selection_mask_allocated(&state)) {
+        (void)fprintf(stderr, "Failed to allocate selection mask for drag benchmark\n");
+        goto cleanup;
+    }
+    memset(state.selection_mask, 0, state.selection_mask_length);
+    (void)select_connected_element_in_mask_indexed(
+        &state.design,
+        &state.spatial_index,
+        0U,
+        state.selection_mask,
+        state.selection_mask_length,
+        false
+    );
+    recount_selected_segments(&state);
+    if (!editor_begin_selection_drag(&state, 0, 0)) {
+        (void)fprintf(stderr, "Failed to begin selection drag for benchmark\n");
+        goto cleanup;
+    }
+    /* Warm 1 frame to bake dimmed stitch cache once at drag start. */
+    render_editor_frame(&canvas, &state);
+
+    g_allocation_count = 0U;
+    g_count_allocations = true;
+    const double drag_frame_start = monotonic_milliseconds();
+    for (int32_t step = 0; step < ITERATIONS; step += 1) {
+        const int32_t target_world_x = (step - ITERATIONS / 2) * 18;
+        const int32_t target_world_y = ((step % 11) - 5) * 18;
+        editor_update_selection_drag(&state, target_world_x, target_world_y, (step % 4) == 0, false);
+        render_editor_frame(&canvas, &state);
+    }
+    const double drag_frame_avg_ms = (monotonic_milliseconds() - drag_frame_start) / (double)ITERATIONS;
+    const size_t drag_frame_allocs = g_allocation_count;
+    g_count_allocations = false;
+    editor_cancel_selection_drag(&state);
+
+    /* 5. Benchmark large multi-thousand-stitch area drag (fast sampled preview < 1 ms, 0 allocs). */
+    memset(state.selection_mask, 0, state.selection_mask_length);
+    const CutRectangle large_area = {-500, -500, 500, 500};
+    (void)select_segments_in_rectangle_mask(
+        &state.design,
+        state.grid,
+        large_area,
+        state.selection_mask,
+        state.selection_mask_length
+    );
+    recount_selected_segments(&state);
+    if (!editor_begin_selection_drag(&state, 0, 0)) {
+        (void)fprintf(stderr, "Failed to begin large area drag for benchmark\n");
+        goto cleanup;
+    }
+    render_editor_frame(&canvas, &state);
+
+    g_allocation_count = 0U;
+    g_count_allocations = true;
+    const double large_drag_start = monotonic_milliseconds();
+    for (int32_t step = 0; step < ITERATIONS; step += 1) {
+        const int32_t target_world_x = (step - ITERATIONS / 2) * 18;
+        const int32_t target_world_y = ((step % 9) - 4) * 18;
+        editor_update_selection_drag(&state, target_world_x, target_world_y, false, false);
+        render_editor_frame(&canvas, &state);
+    }
+    const double large_drag_avg_ms = (monotonic_milliseconds() - large_drag_start) / (double)ITERATIONS;
+    const size_t large_drag_allocs = g_allocation_count;
+    const size_t large_drag_segments = state.drag_segment_count;
+    g_count_allocations = false;
+    editor_cancel_selection_drag(&state);
+
     printf(
         "Benchmark (%zu stitches, %zu chains, 1920x1080):\n"
         "  SpatialIndex build : %.3f ms\n"
@@ -244,7 +316,9 @@ int main(int argument_count, char **argument_values) {
         "  Sel Elem frame     : %.4f ms (allocs=%zu)\n"
         "  Sel X hover        : %.4f ms (allocs=%zu)\n"
         "  Sel X frame        : %.4f ms (allocs=%zu)\n"
-        "  Cached Cut mask    : %.4f ms (allocs=%zu)\n",
+        "  Cached Cut mask    : %.4f ms (allocs=%zu)\n"
+        "  Selection drag     : %.4f ms (allocs=%zu)\n"
+        "  Large drag (%5zu): %.4f ms (allocs=%zu)\n",
         stats.stitch_count,
         stats.chain_count,
         index_ms,
@@ -258,7 +332,12 @@ int main(int argument_count, char **argument_values) {
         cross_frame_avg_ms,
         cross_frame_allocs,
         cut_mask_avg_ms,
-        cut_mask_allocs
+        cut_mask_allocs,
+        drag_frame_avg_ms,
+        drag_frame_allocs,
+        large_drag_segments,
+        large_drag_avg_ms,
+        large_drag_allocs
     );
 
     if (stats.stitch_count < 200000U ||
@@ -267,15 +346,19 @@ int main(int argument_count, char **argument_values) {
         cross_hover_allocs != 0U ||
         cross_frame_allocs != 0U ||
         cut_mask_allocs != 0U ||
+        drag_frame_allocs != 0U ||
+        large_drag_allocs != 0U ||
         elem_hover_avg_ms >= 1.0 ||
         cross_hover_avg_ms >= 1.0 ||
         elem_frame_avg_ms >= 1.0 ||
-        cross_frame_avg_ms >= 1.0) {
+        cross_frame_avg_ms >= 1.0 ||
+        drag_frame_avg_ms >= 1.0 ||
+        large_drag_avg_ms >= 1.0) {
         (void)fprintf(stderr, "BENCHMARK CRITERIA FAILED\n");
         goto cleanup;
     }
 
-    printf("[PASS] Stage 2 benchmark meets < 1.0 ms interactive/hover and 0 allocs on 200k+ stitches\n");
+    printf("[PASS] Benchmark meets < 1.0 ms interactive/hover/drag and 0 allocs on 200k+ stitches\n");
     exit_code = EXIT_SUCCESS;
 
 cleanup:

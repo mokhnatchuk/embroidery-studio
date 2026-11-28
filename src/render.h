@@ -8,6 +8,7 @@ constexpr size_t HOOP_PRESET_COUNT = 6U;
 constexpr size_t THREAD_THICKNESS_PRESET_COUNT = 3U;
 constexpr int32_t MAX_THREAD_STROKE_PX = 24;
 constexpr size_t BLOCK_DEDUP_CAPACITY = 65536U;
+constexpr size_t MAX_LIVE_DRAG_PREVIEW_SEGMENTS = 4096U;
 
 static_assert(
     (BLOCK_DEDUP_CAPACITY & (BLOCK_DEDUP_CAPACITY - 1U)) == 0U,
@@ -71,6 +72,7 @@ typedef struct {
     bool show_jumps;
     bool show_locks;
     bool draw_overlays;
+    bool dim_selection;
     int32_t world_offset_x;
     int32_t world_offset_y;
     const uint8_t *keep_preview_mask;
@@ -221,6 +223,13 @@ bool design_exceeds_hoop(
     size_t hoop_preset_index,
     bool hoop_rotated
 );
+bool compute_hoop_overflow_units(
+    const StitchDesign *design,
+    size_t hoop_preset_index,
+    bool hoop_rotated,
+    int32_t *overflow_x_out,
+    int32_t *overflow_y_out
+);
 
 void draw_cross_grid_background(
     PixelCanvas *canvas,
@@ -274,6 +283,19 @@ void render_chain_subset_overlay(
     const DesignRenderParams *params,
     const size_t *chain_indices,
     size_t chain_count,
+    uint8_t visual_flags,
+    int32_t *bounds_min_x_out,
+    int32_t *bounds_min_y_out,
+    int32_t *bounds_max_x_out,
+    int32_t *bounds_max_y_out
+);
+void render_segment_spans_overlay(
+    PixelCanvas *canvas,
+    const StitchDesign *design,
+    const DesignRenderParams *params,
+    const DragSegmentSpan *spans,
+    size_t span_count,
+    size_t total_selected_segments,
     uint8_t visual_flags,
     int32_t *bounds_min_x_out,
     int32_t *bounds_min_y_out,

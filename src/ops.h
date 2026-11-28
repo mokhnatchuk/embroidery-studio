@@ -24,6 +24,16 @@ typedef struct {
     bool valid;
 } CrossClusterCache;
 
+typedef struct {
+    double applied_scale;
+    int32_t target_cross_pitch_units;
+    size_t filtered_micro_stitches;
+    size_t subdivided_long_stitches;
+    size_t preserved_lock_ends;
+    bool cross_grid_quantized;
+    bool density_warning;
+} ScaleDesignReport;
+
 CrossGridInfo detect_cross_stitch_grid(const StitchDesign *design);
 
 bool is_cross_diagonal_for_pitch(
@@ -143,6 +153,33 @@ size_t select_crosses_in_rectangle_mask(
     uint8_t *segment_mask,
     size_t mask_length
 );
+size_t select_segments_in_rectangle_mask(
+    const StitchDesign *design,
+    CrossGridInfo grid,
+    CutRectangle selection_rectangle,
+    uint8_t *segment_mask,
+    size_t mask_length
+);
+bool point_hits_selected_segment_indexed(
+    const StitchDesign *design,
+    const DesignSpatialIndex *index,
+    const uint8_t *segment_mask,
+    size_t mask_length,
+    int32_t world_x,
+    int32_t world_y,
+    int32_t maximum_distance_units
+);
+bool collect_masked_segment_spans(
+    const StitchDesign *design,
+    const uint8_t *segment_mask,
+    size_t mask_length,
+    DragSegmentSpan **spans_io,
+    size_t *span_count_out,
+    size_t *span_capacity_io,
+    CutRectangle *bounds_out,
+    size_t *selected_segments_out
+);
+int32_t compute_drag_step_offset(int32_t raw_delta, int32_t pitch_units, bool free_mode);
 bool find_nearest_chain_at_point(
     const StitchDesign *design,
     int32_t world_x,
@@ -224,6 +261,36 @@ void rotate_design_90_clockwise(StitchDesign *design);
 void mirror_design_horizontal(StitchDesign *design);
 void mirror_design_vertical(StitchDesign *design);
 void shift_design_center(StitchDesign *design, int32_t delta_x, int32_t delta_y);
+bool preview_design_scale_metrics(
+    const StitchDesign *source,
+    CrossGridInfo grid,
+    double requested_scale,
+    bool floor_pitch_for_fit,
+    double *effective_scale_out,
+    int32_t *target_pitch_out,
+    int32_t *result_width_units_out,
+    int32_t *result_height_units_out,
+    bool *cross_grid_quantized_out,
+    bool *density_warning_out
+);
+bool scale_stitch_design(
+    const StitchDesign *source,
+    CrossGridInfo grid,
+    double requested_scale,
+    bool floor_pitch_for_fit,
+    bool recenter_at_origin,
+    StitchDesign *result,
+    ScaleDesignReport *report_out
+);
+bool fit_design_to_hoop(
+    const StitchDesign *source,
+    CrossGridInfo grid,
+    int32_t hoop_width_units,
+    int32_t hoop_height_units,
+    int32_t margin_units,
+    StitchDesign *result,
+    ScaleDesignReport *report_out
+);
 
 void history_init(EditHistory *history);
 void history_clear(EditHistory *history);

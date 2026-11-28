@@ -2387,6 +2387,512 @@ cleanup:
     return passed;
 }
 
+static bool test_selection_drag_grid_snap_and_undo_redo(void) {
+    bool passed = false;
+    EditorState editor = {};
+    PixelCanvas canvas = {};
+    PixelCanvas reference_canvas = {};
+    StitchDesign shifted = {};
+    uint8_t *updated_mask = nullptr;
+    size_t updated_mask_length = 0U;
+    init_default_editor_state(&editor);
+
+    /* 1. Verify grid-snapped vs free drag offset helper. */
+    if (!assert_condition(
+            compute_drag_step_offset(20, 18, false) == 18 &&
+            compute_drag_step_offset(28, 18, false) == 36 &&
+            compute_drag_step_offset(-20, 18, false) == -18 &&
+            compute_drag_step_offset(7, 18, false) == 0 &&
+            compute_drag_step_offset(13, 18, true) == 13 &&
+            compute_drag_step_offset(-7, 18, true) == -7,
+            "compute_drag_step_offset snaps symmetrically to cross pitch and allows free 0.1 mm shift"
+        )) {
+        goto cleanup;
+    }
+
+    if (!assert_condition(build_synthetic_cross_grid_design(&editor.design), "build design for drag test")) {
+        goto cleanup;
+    }
+    editor.grid = detect_cross_stitch_grid(&editor.design);
+    editor_mark_design_changed(&editor, false);
+    history_clear(&editor.history);
+    if (!assert_condition(history_push(&editor.history, &editor.design), "push initial drag history state")) {
+        goto cleanup;
+    }
+    editor_ensure_spatial_index(&editor);
+
+    /* 2. Select an area (left half of crosses) and test hit-testing + live drag preview pixel parity. */
+    if (!assert_condition(ensure_selection_mask_allocated(&editor), "allocate drag selection mask")) {
+        goto cleanup;
+    }
+    const CutRectangle area_box = {
+        editor.design.minimum_x - 2,
+        editor.design.minimum_y - 2,
+        editor.design.minimum_x + 3 * editor.grid.cross_pitch_units,
+        editor.design.maximum_y + 2
+    };
+    const size_t area_selected = select_segments_in_rectangle_mask(
+        &editor.design,
+        editor.grid,
+        area_box,
+        editor.selection_mask,
+        editor.selection_mask_length
+    );
+    recount_selected_segments(&editor);
+    if (!assert_condition(
+            area_selected > 0U && editor.selected_segment_count == area_selected,
+            "rectangle area selection marks crosses in selection_mask"
+        )) {
+        goto cleanup;
+    }
+
+    const int32_t hit_x = editor.design.minimum_x + editor.grid.cross_pitch_units;
+    const int32_t hit_y = editor.design.minimum_y + editor.grid.cross_pitch_units;
+    const int32_t miss_x = editor.design.maximum_x + 200;
+    const int32_t miss_y = editor.design.maximum_y + 200;
+    if (!assert_condition(
+            point_hits_selected_segment_indexed(
+                &editor.design,
+                &editor.spatial_index,
+                editor.selection_mask,
+                editor.selection_mask_length,
+                hit_x,
+                hit_y,
+                editor.grid.cross_pitch_units
+            ) &&
+            !point_hits_selected_segment_indexed(
+                &editor.design,
+                &editor.spatial_index,
+                editor.selection_mask,
+                editor.selection_mask_length,
+                miss_x,
+                miss_y,
+                editor.grid.cross_pitch_units
+            ),
+            "point_hits_selected_segment_indexed detects hits inside selection and rejects outside"
+        )) {
+        goto cleanup;
+    }
+
+    if (!assert_condition(init_pixel_canvas(&canvas, 640, 480), "init drag preview canvas") ||
+        !assert_condition(init_pixel_canvas(&reference_canvas, 640, 480), "init drag reference canvas")) {
+        goto cleanup;
+    }
+    fit_camera_to_design(&editor, canvas.width, canvas.height);
+    render_editor_frame(&canvas, &editor);
+
+    if (!assert_condition(editor_begin_selection_drag(&editor, hit_x, hit_y), "begin live selection drag")) {
+        goto cleanup;
+    }
+    render_editor_frame(&canvas, &editor);
+
+    /* Snap drag (+2 pitches in X, -1 pitch in Y). */
+    editor_update_selection_drag(&editor, hit_x + 34, hit_y - 16, false, false);
+    if (!assert_condition(
+            editor.drag_offset_x == 36 && editor.drag_offset_y == -18 && !editor.drag_free_mode,
+            "live drag snaps offset to grid pitch (2, -1 crosses)"
+        )) {
+        goto cleanup;
+    }
+    render_editor_frame(&canvas, &editor);
+
+    /* Free drag + axis lock checks. */
+    editor_update_selection_drag(&editor, hit_x + 23, hit_y - 7, true, false);
+    if (!assert_condition(
+            editor.drag_offset_x == 23 && editor.drag_offset_y == -7 && editor.drag_free_mode,
+            "free drag modifier disables grid snapping"
+        )) {
+        goto cleanup;
+    }
+    render_editor_frame(&canvas, &editor);
+
+    editor_update_selection_drag(&editor, hit_x + 35, hit_y + 11, false, true);
+    if (!assert_condition(
+            editor.drag_offset_x == 36 && editor.drag_offset_y == 0,
+            "axis lock constrains drag to dominant axis"
+        )) {
+        goto cleanup;
+    }
+    render_editor_frame(&canvas, &editor);
+
+    /* Dirty-rect incremental drag render must match a fresh full render pixel-for-pixel. */
+    invalidate_stitch_layer_cache(&editor.stitch_cache);
+    render_editor_frame(&reference_canvas, &editor);
+    const size_t frame_bytes = (size_t)canvas.width * (size_t)canvas.height * sizeof(uint32_t);
+    if (!assert_condition(
+            memcmp(canvas.pixels, reference_canvas.pixels, frame_bytes) == 0,
+            "incremental dirty-rect live drag frame matches full render pixel-for-pixel"
+        )) {
+        goto cleanup;
+    }
+
+    /* 3. Commit drag via shift_masked_segments + verify exact coordinates + Undo/Redo round-trip. */
+    const int32_t original_min_x = editor.design.minimum_x;
+    const int32_t original_max_x = editor.design.maximum_x;
+    const int32_t original_min_y = editor.design.minimum_y;
+    const int32_t original_max_y = editor.design.maximum_y;
+    const int32_t commit_dx = 36;
+    const int32_t commit_dy = 18;
+    editor_cancel_selection_drag(&editor);
+
+    if (!assert_condition(
+            shift_masked_segments(
+                &editor.design,
+                editor.selection_mask,
+                editor.selection_mask_length,
+                commit_dx,
+                commit_dy,
+                &shifted,
+                &updated_mask,
+                &updated_mask_length
+            ),
+            "commit selection drag with shift_masked_segments"
+        )) {
+        goto cleanup;
+    }
+    free_stitch_design(&editor.design);
+    editor.design = shifted;
+    init_stitch_design(&shifted);
+    editor_mark_design_changed(&editor, true);
+    if (!assert_condition(history_push(&editor.history, &editor.design), "push post-drag history snapshot")) {
+        goto cleanup;
+    }
+    free(editor.selection_mask);
+    editor.selection_mask = updated_mask;
+    editor.selection_mask_length = updated_mask_length;
+    updated_mask = nullptr;
+    recount_selected_segments(&editor);
+
+    if (!assert_condition(
+            editor.selected_segment_count > 0U &&
+            editor.design.maximum_y == original_max_y + commit_dy &&
+            editor.design.minimum_x >= original_min_x,
+            "committed drag shifts selected crosses and keeps selection active"
+        )) {
+        goto cleanup;
+    }
+
+    /* Undo must restore exact original bounds; Redo must restore shifted bounds. */
+    if (!assert_condition(
+            history_undo(&editor.history, &editor.design) &&
+            editor.design.minimum_x == original_min_x &&
+            editor.design.maximum_x == original_max_x &&
+            editor.design.minimum_y == original_min_y &&
+            editor.design.maximum_y == original_max_y,
+            "Undo after selection drag restores exact original coordinates"
+        )) {
+        goto cleanup;
+    }
+    if (!assert_condition(
+            history_redo(&editor.history, &editor.design) &&
+            editor.design.maximum_y == original_max_y + commit_dy,
+            "Redo restores exact dragged coordinates"
+        )) {
+        goto cleanup;
+    }
+
+    printf("[PASS] Selection drag (grid snap, free shift, axis lock, pixel-exact overlay, Undo/Redo)\n");
+    passed = true;
+
+cleanup:
+    free(updated_mask);
+    free_stitch_design(&shifted);
+    free_pixel_canvas(&reference_canvas);
+    free_pixel_canvas(&canvas);
+    free_editor_state(&editor);
+    return passed;
+}
+
+static bool verify_scaled_chain_stitch_safety(const StitchDesign *design, bool allow_lock_ends) {
+    constexpr int64_t MIN_SAFE_SQ = (int64_t)MIN_SAFE_STITCH_UNITS * (int64_t)MIN_SAFE_STITCH_UNITS;
+    constexpr int64_t MAX_SAFE_SQ = (int64_t)MAX_SAFE_STITCH_UNITS * (int64_t)MAX_SAFE_STITCH_UNITS;
+
+    for (size_t chain_index = 0U; chain_index < design->chain_count; chain_index += 1U) {
+        const StitchChain chain = design->chains[chain_index];
+        if (chain.point_count < 2U) {
+            return false;
+        }
+        const StitchPoint *pts = &design->points[chain.point_offset];
+        size_t body_start = 0U;
+        size_t body_end = chain.point_count - 1U;
+        if (allow_lock_ends && chain.start_was_cut && chain.point_count >= 5U) {
+            body_start = 3U;
+        }
+        if (allow_lock_ends && chain.end_was_cut && body_end >= body_start + 4U) {
+            body_end -= 3U;
+        }
+
+        for (size_t idx = 0U; idx + 1U < chain.point_count; idx += 1U) {
+            const int64_t delta_x = (int64_t)pts[idx + 1U].position_x - (int64_t)pts[idx].position_x;
+            const int64_t delta_y = (int64_t)pts[idx + 1U].position_y - (int64_t)pts[idx].position_y;
+            const int64_t dist_sq = delta_x * delta_x + delta_y * delta_y;
+            int64_t abs_x = delta_x;
+            if (abs_x < 0LL) {
+                abs_x = -abs_x;
+            }
+            int64_t abs_y = delta_y;
+            if (abs_y < 0LL) {
+                abs_y = -abs_y;
+            }
+            if (abs_x > (int64_t)MAX_SAFE_STITCH_UNITS ||
+                abs_y > (int64_t)MAX_SAFE_STITCH_UNITS ||
+                dist_sq > MAX_SAFE_SQ) {
+                return false;
+            }
+            if (idx >= body_start && idx < body_end && dist_sq < MIN_SAFE_SQ) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool test_safe_scaling_and_fit_to_hoop(void) {
+    bool passed = false;
+    const char *scaled_jef_path = "/tmp/embroidery_studio_test_scaled_fit.jef";
+    const char *scaled_pes_path = "/tmp/embroidery_studio_test_scaled_fit.pes";
+    StitchDesign big_cross = {};
+    StitchDesign fitted_cross = {};
+    StitchDesign reloaded_jef = {};
+    StitchDesign reloaded_pes = {};
+    StitchDesign tricky = {};
+    StitchDesign shrunk = {};
+    StitchDesign enlarged = {};
+    EditorState modal_state = {};
+    init_default_editor_state(&modal_state);
+
+    /* 1. Build oversized 120x80 cross-stitch design (216.0 x 144.0 mm, pitch 1.8 mm) exceeding 140x140 hoop. */
+    StripPattern pattern = {};
+    pattern.width = 12;
+    pattern.height = 8;
+    pattern.repeat_x = 10;
+    pattern.repeat_y = 10;
+    pattern.pitch_units = 18;
+    pattern.passes = 2;
+    pattern.cells[0 * STRIP_MAX_GRID_DIM + 0] = 10U;
+    pattern.cells[0 * STRIP_MAX_GRID_DIM + 1] = 10U;
+    pattern.cells[1 * STRIP_MAX_GRID_DIM + 0] = 10U;
+    pattern.cells[1 * STRIP_MAX_GRID_DIM + 1] = 10U;
+    pattern.cells[6 * STRIP_MAX_GRID_DIM + 10] = 12U;
+    pattern.cells[6 * STRIP_MAX_GRID_DIM + 11] = 12U;
+    pattern.cells[7 * STRIP_MAX_GRID_DIM + 10] = 12U;
+    pattern.cells[7 * STRIP_MAX_GRID_DIM + 11] = 12U;
+    if (!assert_condition(build_strip_design(&pattern, &big_cross), "build 216x144mm cross-stitch design")) {
+        goto cleanup;
+    }
+    const CrossGridInfo big_grid = detect_cross_stitch_grid(&big_cross);
+    int32_t over_x = 0;
+    int32_t over_y = 0;
+    if (!assert_condition(
+            big_grid.detected_from_design &&
+            big_grid.cross_pitch_units == 18 &&
+            design_exceeds_hoop(&big_cross, 1U, false) &&
+            compute_hoop_overflow_units(&big_cross, 1U, false, &over_x, &over_y) &&
+            over_x > 0 && over_y > 0,
+            "oversized 216x144mm design triggers hoop overflow alert for 140x140mm hoop"
+        )) {
+        goto cleanup;
+    }
+
+    /* Fit to 140x140 mm hoop with 5.0 mm margin per side (inner safe box: 130x130 mm = +/-650 units). */
+    ScaleDesignReport fit_report = {};
+    if (!assert_condition(
+            fit_design_to_hoop(&big_cross, big_grid, 1400, 1400, HOOP_SAFE_MARGIN_UNITS, &fitted_cross, &fit_report),
+            "fit_design_to_hoop succeeds on oversized cross-stitch design"
+        )) {
+        goto cleanup;
+    }
+    const int32_t half_inner = (1400 - HOOP_SAFE_MARGIN_UNITS * 2) / 2;
+    const CrossGridInfo fitted_grid = detect_cross_stitch_grid(&fitted_cross);
+    if (!assert_condition(
+            !design_exceeds_hoop(&fitted_cross, 1U, false) &&
+            fitted_cross.minimum_x >= -half_inner &&
+            fitted_cross.maximum_x <= half_inner &&
+            fitted_cross.minimum_y >= -half_inner &&
+            fitted_cross.maximum_y <= half_inner,
+            "fitted design stays strictly inside 140x140mm hoop with 5mm safe margin"
+        )) {
+        goto cleanup;
+    }
+    if (!assert_condition(
+            fit_report.cross_grid_quantized &&
+            fit_report.target_cross_pitch_units == 10 &&
+            fitted_grid.detected_from_design &&
+            fitted_grid.cross_pitch_units == 10 &&
+            fit_report.preserved_lock_ends >= 2U,
+            "Fit to Hoop quantizes cross pitch cleanly to 1.0mm and preserves chain lock stitches"
+        )) {
+        goto cleanup;
+    }
+    if (!assert_condition(
+            verify_scaled_chain_stitch_safety(&fitted_cross, true),
+            "fitted cross-stitch design has zero interior micro-stitches and zero stitches > 12mm"
+        )) {
+        goto cleanup;
+    }
+
+    /* Verify every cross diagonal in fitted_cross is exact square (zero diagonal skew). */
+    size_t verified_square_diagonals = 0U;
+    for (size_t chain_index = 0U; chain_index < fitted_cross.chain_count; chain_index += 1U) {
+        const StitchChain chain = fitted_cross.chains[chain_index];
+        const StitchPoint *pts = &fitted_cross.points[chain.point_offset];
+        for (size_t idx = 0U; idx + 1U < chain.point_count; idx += 1U) {
+            int32_t abs_x = pts[idx + 1U].position_x - pts[idx].position_x;
+            if (abs_x < 0) {
+                abs_x = -abs_x;
+            }
+            int32_t abs_y = pts[idx + 1U].position_y - pts[idx].position_y;
+            if (abs_y < 0) {
+                abs_y = -abs_y;
+            }
+            if (abs_x >= 8 || abs_y >= 8) {
+                if (!assert_condition(
+                        abs_x == 10 && abs_y == 10,
+                        "every scaled cross diagonal remains exact 10x10 square without skew"
+                    )) {
+                    goto cleanup;
+                }
+                verified_square_diagonals += 1U;
+            }
+        }
+    }
+    if (!assert_condition(verified_square_diagonals >= 100U, "verified all fitted cross diagonals")) {
+        goto cleanup;
+    }
+
+    /* Verify fitted design exports cleanly to BOTH .jef and .pes and reloads inside hoop. */
+    if (!assert_condition(
+            write_jef_file(&fitted_cross, scaled_jef_path) &&
+            load_embroidery_file(scaled_jef_path, &reloaded_jef) &&
+            !design_exceeds_hoop(&reloaded_jef, 1U, false) &&
+            compute_design_stats(&reloaded_jef).color_count == 2U,
+            "scaled design exports to valid .jef inside 140x140mm hoop"
+        )) {
+        goto cleanup;
+    }
+    if (!assert_condition(
+            write_pes_file(&fitted_cross, scaled_pes_path) &&
+            load_embroidery_file(scaled_pes_path, &reloaded_pes) &&
+            !design_exceeds_hoop(&reloaded_pes, 1U, false) &&
+            compute_design_stats(&reloaded_pes).color_count == 2U,
+            "scaled design exports to valid .pes inside 140x140mm hoop"
+        )) {
+        goto cleanup;
+    }
+
+    /* 2. Micro-stitch filtering + lock preservation (downscale) + >12mm long-stitch subdivision (upscale). */
+    size_t blk = 0U;
+    if (!design_append_block(&tricky, janome_palette[10], 10U, true, &blk)) {
+        goto cleanup;
+    }
+    const StitchPoint body_points[7] = {
+        {0, 0},
+        {40, 0},
+        {44, 1},   /* becomes 2.0mm / 0.2mm jitter when scaled 50% -> must filter */
+        {46, 0},   /* micro-stitch -> must filter */
+        {140, 0},  /* 9.4mm segment -> becomes 14.1mm when scaled 150% -> must subdivide */
+        {240, 0},  /* 10.0mm segment -> becomes 15.0mm when scaled 150% -> must subdivide */
+        {240, 60}
+    };
+    if (!assert_condition(
+            append_locked_subchain(&tricky, body_points, 0U, 7U, blk, true, true),
+            "build locked chain with micro-stitches and long segments"
+        )) {
+        goto cleanup;
+    }
+    recompute_design_bounds(&tricky);
+    const CrossGridInfo non_cross_grid = detect_cross_stitch_grid(&tricky);
+
+    ScaleDesignReport shrink_report = {};
+    if (!assert_condition(
+            scale_stitch_design(&tricky, non_cross_grid, 0.50, false, false, &shrunk, &shrink_report) &&
+            shrink_report.filtered_micro_stitches >= 2U &&
+            shrink_report.preserved_lock_ends == 2U &&
+            shrunk.chain_count == 1U &&
+            shrunk.chains[0].start_was_cut &&
+            shrunk.chains[0].end_was_cut &&
+            verify_scaled_chain_stitch_safety(&shrunk, true),
+            "downscale filters interior micro-stitches (<0.5mm) while preserving crisp 0.4mm start/end locks"
+        )) {
+        goto cleanup;
+    }
+
+    ScaleDesignReport grow_report = {};
+    if (!assert_condition(
+            scale_stitch_design(&tricky, non_cross_grid, 1.50, false, false, &enlarged, &grow_report) &&
+            grow_report.subdivided_long_stitches >= 2U &&
+            grow_report.preserved_lock_ends == 2U &&
+            verify_scaled_chain_stitch_safety(&enlarged, true),
+            "upscale subdivides stitches > 12.0mm into safe steps and preserves start/end locks"
+        )) {
+        goto cleanup;
+    }
+
+    /* 3. Verify Scale modal proportional Width/Height sync and layout bounds at all resolutions. */
+    if (!clone_stitch_design(&big_cross, &modal_state.design)) {
+        goto cleanup;
+    }
+    modal_state.grid = big_grid;
+    modal_state.hoop_preset_index = 1U;
+    scale_modal_open_for_design(&modal_state);
+    scale_modal_set_width_mm(&modal_state, 108.0);
+    if (!assert_condition(
+            fabs(modal_state.scale_modal_percent - 50.0) < 0.5,
+            "Scale modal width-mm input updates percentage proportionally"
+        )) {
+        goto cleanup;
+    }
+    scale_modal_set_height_mm(&modal_state, 108.0);
+    if (!assert_condition(
+            fabs(modal_state.scale_modal_percent - 75.0) < 0.5,
+            "Scale modal height-mm input updates percentage proportionally"
+        )) {
+        goto cleanup;
+    }
+
+    const int32_t modal_widths[3] = {1920, 1280, 960};
+    const int32_t modal_heights[3] = {1080, 720, 1080};
+    for (size_t idx = 0U; idx < 3U; idx += 1U) {
+        const ScaleModalLayout sm_layout =
+            compute_scale_modal_layout(&modal_state, modal_widths[idx], modal_heights[idx]);
+        const UiRect modal_box = {
+            sm_layout.modal_left,
+            sm_layout.modal_top,
+            sm_layout.modal_width,
+            sm_layout.modal_height
+        };
+        if (!assert_condition(
+                sm_layout.button_count == 25U &&
+                verify_button_group_bounds_and_disjoint(
+                    &modal_state.ui_font,
+                    sm_layout.buttons,
+                    sm_layout.button_count,
+                    modal_box,
+                    "scale_modal"
+                ),
+                "Scale modal buttons fit with zero overlap and zero label overflow"
+            )) {
+            goto cleanup;
+        }
+    }
+
+    printf("[PASS] Safe scaling & Fit to Hoop (140x140mm margin, square crosses, micro/long checks, JEF+PES export)\n");
+    passed = true;
+
+cleanup:
+    free_editor_state(&modal_state);
+    free_stitch_design(&enlarged);
+    free_stitch_design(&shrunk);
+    free_stitch_design(&tricky);
+    free_stitch_design(&reloaded_pes);
+    free_stitch_design(&reloaded_jef);
+    free_stitch_design(&fitted_cross);
+    free_stitch_design(&big_cross);
+    (void)remove(scaled_jef_path);
+    (void)remove(scaled_pes_path);
+    return passed;
+}
+
 int main(void) {
     if (!test_invalid_and_corrupt_inputs()) {
         return EXIT_FAILURE;
@@ -2416,6 +2922,12 @@ int main(void) {
         return EXIT_FAILURE;
     }
     if (!test_pes_export_and_save_helpers()) {
+        return EXIT_FAILURE;
+    }
+    if (!test_selection_drag_grid_snap_and_undo_redo()) {
+        return EXIT_FAILURE;
+    }
+    if (!test_safe_scaling_and_fit_to_hoop()) {
         return EXIT_FAILURE;
     }
     if (!test_optional_real_directory()) {

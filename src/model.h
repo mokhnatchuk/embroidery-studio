@@ -20,12 +20,17 @@ constexpr size_t JANOME_PALETTE_COUNT = 79U;
 constexpr size_t BROTHER_PALETTE_COUNT = 65U;
 constexpr size_t DST_DEFAULT_PALETTE_COUNT = 8U;
 constexpr int32_t LOCK_STITCH_UNITS = 4;
+constexpr int32_t MIN_SAFE_STITCH_UNITS = 5;
+constexpr int32_t MAX_SAFE_STITCH_UNITS = 120;
+constexpr int32_t HOOP_SAFE_MARGIN_UNITS = 50;
 constexpr int32_t JEF_MAX_STEP = 127;
 constexpr int32_t PEC_MAX_STEP = 127;
 constexpr int32_t PEC_SHORT_STEP_LIMIT = 63;
 constexpr int32_t MIN_CROSS_PITCH_UNITS = 10;
 constexpr int32_t MAX_CROSS_PITCH_UNITS = 50;
 constexpr int32_t DEFAULT_CROSS_PITCH_UNITS = 18;
+constexpr double MIN_DESIGN_SCALE_FACTOR = 0.10;
+constexpr double MAX_DESIGN_SCALE_FACTOR = 4.00;
 constexpr int32_t MIN_CROSS_PASSES = 1;
 constexpr int32_t MAX_CROSS_PASSES = 6;
 constexpr int32_t STRIP_MAX_GRID_DIM = 64;
@@ -41,6 +46,8 @@ constexpr int64_t MAX_COORDINATE_MAGNITUDE = 100000000LL;
 static_assert(JANOME_PALETTE_COUNT == 79U, "Janome palette must contain 79 entries");
 static_assert(BROTHER_PALETTE_COUNT == 65U, "Brother palette must contain 65 entries");
 static_assert(DST_DEFAULT_PALETTE_COUNT == 8U, "DST default palette must contain 8 entries");
+static_assert(MIN_SAFE_STITCH_UNITS >= 4 && MAX_SAFE_STITCH_UNITS <= JEF_MAX_STEP);
+static_assert(MAX_SAFE_STITCH_UNITS <= PEC_MAX_STEP && HOOP_SAFE_MARGIN_UNITS >= 20);
 static_assert(MIN_CROSS_PITCH_UNITS > 0 && MAX_CROSS_PITCH_UNITS >= MIN_CROSS_PITCH_UNITS);
 static_assert(MIN_CROSS_PASSES >= 1 && MAX_CROSS_PASSES >= MIN_CROSS_PASSES);
 static_assert((SCRATCH_ARENA_ALIGN & (SCRATCH_ARENA_ALIGN - 1U)) == 0U);
@@ -159,6 +166,12 @@ typedef struct {
     uint32_t local_index;
     uint32_t flat_index;
 } SpatialSegmentEntry;
+
+typedef struct {
+    uint32_t chain_index;
+    uint32_t start_local;
+    uint32_t segment_count;
+} DragSegmentSpan;
 
 typedef struct {
     int32_t origin_x;

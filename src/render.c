@@ -768,6 +768,54 @@ bool design_exceeds_hoop(
            design->maximum_y > half_height;
 }
 
+bool compute_hoop_overflow_units(
+    const StitchDesign *design,
+    size_t hoop_preset_index,
+    bool hoop_rotated,
+    int32_t *overflow_x_out,
+    int32_t *overflow_y_out
+) {
+    if (overflow_x_out != nullptr) {
+        *overflow_x_out = 0;
+    }
+    if (overflow_y_out != nullptr) {
+        *overflow_y_out = 0;
+    }
+    if (design == nullptr || !design->has_bounds) {
+        return false;
+    }
+    int32_t hoop_width = 0;
+    int32_t hoop_height = 0;
+    if (!get_hoop_dimensions(hoop_preset_index, hoop_rotated, &hoop_width, &hoop_height)) {
+        return false;
+    }
+
+    const int64_t half_width = (int64_t)(hoop_width / 2);
+    const int64_t half_height = (int64_t)(hoop_height / 2);
+    int64_t overflow_x = 0LL;
+    if ((int64_t)design->minimum_x < -half_width) {
+        overflow_x += (-half_width - (int64_t)design->minimum_x);
+    }
+    if ((int64_t)design->maximum_x > half_width) {
+        overflow_x += ((int64_t)design->maximum_x - half_width);
+    }
+    int64_t overflow_y = 0LL;
+    if ((int64_t)design->minimum_y < -half_height) {
+        overflow_y += (-half_height - (int64_t)design->minimum_y);
+    }
+    if ((int64_t)design->maximum_y > half_height) {
+        overflow_y += ((int64_t)design->maximum_y - half_height);
+    }
+
+    if (overflow_x_out != nullptr) {
+        *overflow_x_out = (int32_t)overflow_x;
+    }
+    if (overflow_y_out != nullptr) {
+        *overflow_y_out = (int32_t)overflow_y;
+    }
+    return overflow_x > 0LL || overflow_y > 0LL;
+}
+
 void draw_cross_grid_background(
     PixelCanvas *canvas,
     RenderViewport viewport,
@@ -853,6 +901,27 @@ void draw_hoop_overlay(
 
     draw_rectangle_outline(canvas, left_x, top_y, right_x - left_x, bottom_y - top_y, hoop_color, 8);
     draw_rectangle_outline(canvas, left_x - 1, top_y - 1, right_x - left_x + 2, bottom_y - top_y + 2, hoop_color, 8);
+    if (exceeds) {
+        const uint32_t alert_color = pack_rgb_pixel(236U, 30U, 30U);
+        draw_rectangle_outline(canvas, left_x + 1, top_y + 1, right_x - left_x - 2, bottom_y - top_y - 2, alert_color, 8);
+        int32_t bracket_len = 18;
+        if (right_x - left_x < 48) {
+            bracket_len = (right_x - left_x) / 3;
+        }
+        if (bottom_y - top_y < bracket_len * 3) {
+            bracket_len = (bottom_y - top_y) / 3;
+        }
+        if (bracket_len >= 4) {
+            draw_thick_line_clipped(canvas, left_x, top_y, left_x + bracket_len, top_y, alert_color);
+            draw_thick_line_clipped(canvas, left_x, top_y, left_x, top_y + bracket_len, alert_color);
+            draw_thick_line_clipped(canvas, right_x, top_y, right_x - bracket_len, top_y, alert_color);
+            draw_thick_line_clipped(canvas, right_x, top_y, right_x, top_y + bracket_len, alert_color);
+            draw_thick_line_clipped(canvas, left_x, bottom_y, left_x + bracket_len, bottom_y, alert_color);
+            draw_thick_line_clipped(canvas, left_x, bottom_y, left_x, bottom_y - bracket_len, alert_color);
+            draw_thick_line_clipped(canvas, right_x, bottom_y, right_x - bracket_len, bottom_y, alert_color);
+            draw_thick_line_clipped(canvas, right_x, bottom_y, right_x, bottom_y - bracket_len, alert_color);
+        }
+    }
 
     const int32_t origin_x = viewport_world_to_screen_x(viewport, camera, 0);
     const int32_t origin_y = viewport_world_to_screen_y(viewport, camera, 0);
@@ -1103,7 +1172,11 @@ static void render_design_line_or_thread(
             if (params->selection_mask != nullptr &&
                 current_flat < params->selection_mask_length &&
                 params->selection_mask[current_flat] != 0U) {
-                visual_flags = 3U;
+                if (params->dim_selection) {
+                    visual_flags = 0U;
+                } else {
+                    visual_flags = 3U;
+                }
             } else if (params->hover_mask != nullptr &&
                        current_flat < params->hover_mask_length &&
                        params->hover_mask[current_flat] != 0U) {
@@ -1372,7 +1445,11 @@ static void render_design_blocks(
             if (params->selection_mask != nullptr &&
                 current_flat < params->selection_mask_length &&
                 params->selection_mask[current_flat] != 0U) {
-                visual_flags = 3U;
+                if (params->dim_selection) {
+                    visual_flags = 0U;
+                } else {
+                    visual_flags = 3U;
+                }
             } else if (params->hover_mask != nullptr &&
                        current_flat < params->hover_mask_length &&
                        params->hover_mask[current_flat] != 0U) {
@@ -1493,7 +1570,11 @@ static void render_design_blocks(
             if (params->selection_mask != nullptr &&
                 current_flat < params->selection_mask_length &&
                 params->selection_mask[current_flat] != 0U) {
-                visual_flags = 3U;
+                if (params->dim_selection) {
+                    visual_flags = 0U;
+                } else {
+                    visual_flags = 3U;
+                }
             } else if (params->hover_mask != nullptr &&
                        current_flat < params->hover_mask_length &&
                        params->hover_mask[current_flat] != 0U) {
@@ -2038,6 +2119,311 @@ void render_chain_subset_overlay(
             }
             start_x = end_x;
             start_y = end_y;
+        }
+    }
+
+    if (has_drawn_bounds && bounds_min_x_out != nullptr && bounds_min_y_out != nullptr &&
+        bounds_max_x_out != nullptr && bounds_max_y_out != nullptr) {
+        *bounds_min_x_out = drawn_min_x;
+        *bounds_min_y_out = drawn_min_y;
+        *bounds_max_x_out = drawn_max_x;
+        *bounds_max_y_out = drawn_max_y;
+    }
+}
+
+void render_segment_spans_overlay(
+    PixelCanvas *canvas,
+    const StitchDesign *design,
+    const DesignRenderParams *params,
+    const DragSegmentSpan *spans,
+    size_t span_count,
+    size_t total_selected_segments,
+    uint8_t visual_flags,
+    int32_t *bounds_min_x_out,
+    int32_t *bounds_min_y_out,
+    int32_t *bounds_max_x_out,
+    int32_t *bounds_max_y_out
+) {
+    if (bounds_min_x_out != nullptr && bounds_min_y_out != nullptr &&
+        bounds_max_x_out != nullptr && bounds_max_y_out != nullptr) {
+        *bounds_min_x_out = 0;
+        *bounds_min_y_out = 0;
+        *bounds_max_x_out = 0;
+        *bounds_max_y_out = 0;
+    }
+    if (canvas == nullptr || canvas->pixels == nullptr || design == nullptr ||
+        params == nullptr || spans == nullptr || span_count == 0U) {
+        return;
+    }
+
+    const double scale = params->camera.pixels_per_unit;
+    const double origin_screen_x =
+        (double)params->viewport.left + (double)params->viewport.width * 0.5 -
+        params->camera.center_x * scale;
+    const double origin_screen_y =
+        (double)params->viewport.top + (double)params->viewport.height * 0.5 -
+        params->camera.center_y * scale;
+    bool has_drawn_bounds = false;
+    int32_t drawn_min_x = 0;
+    int32_t drawn_min_y = 0;
+    int32_t drawn_max_x = 0;
+    int32_t drawn_max_y = 0;
+
+    /* For very large selections, sample 1px preview segments so live drag stays < 1 ms. */
+    const bool use_fast_sampled_mode = (total_selected_segments > MAX_LIVE_DRAG_PREVIEW_SEGMENTS);
+    size_t sample_stride = 1U;
+    if (use_fast_sampled_mode) {
+        sample_stride =
+            (total_selected_segments + MAX_LIVE_DRAG_PREVIEW_SEGMENTS - 1U) /
+            MAX_LIVE_DRAG_PREVIEW_SEGMENTS;
+        if (sample_stride < 2U) {
+            sample_stride = 2U;
+        }
+    }
+
+    if (!use_fast_sampled_mode && params->view_mode == VIEW_MODE_BLOCKS) {
+        int32_t pitch = params->grid.cross_pitch_units;
+        if (pitch < MIN_CROSS_PITCH_UNITS) {
+            pitch = DEFAULT_CROSS_PITCH_UNITS;
+        }
+        const double half_pitch_world = (double)pitch * 0.5;
+        const double cell_size_px = (double)pitch * scale;
+        const bool leave_gap = (cell_size_px >= 6.0);
+        const bool draw_light_border = (cell_size_px >= 4.5);
+        const bool draw_thick_outline = (scale >= 1.0);
+        reset_block_dedup_frame(params->block_dedup);
+
+        for (size_t span_index = 0U; span_index < span_count; span_index += 1U) {
+            const DragSegmentSpan span = spans[span_index];
+            if ((size_t)span.chain_index >= design->chain_count) {
+                continue;
+            }
+            const StitchChain chain = design->chains[span.chain_index];
+            if (chain.point_count < 2U || chain.color_block_index >= design->block_count ||
+                !design->blocks[chain.color_block_index].enabled) {
+                continue;
+            }
+            const size_t chain_segments = chain.point_count - 1U;
+            const size_t start_seg = (size_t)span.start_local;
+            size_t end_seg = start_seg + (size_t)span.segment_count;
+            if (end_seg > chain_segments) {
+                end_seg = chain_segments;
+            }
+            const RgbColor base_rgb = design->blocks[chain.color_block_index].display_color;
+            const uint32_t line_color = pack_rgb_pixel(base_rgb.red, base_rgb.green, base_rgb.blue);
+            const uint32_t dimmed_color = make_dimmed_color(base_rgb);
+            const StitchPoint *chain_points = &design->points[chain.point_offset];
+
+            for (size_t local_index = start_seg; local_index < end_seg; local_index += 1U) {
+                const StitchPoint start_point = chain_points[local_index];
+                const StitchPoint end_point = chain_points[local_index + 1U];
+                if (is_cross_diagonal_for_pitch(start_point, end_point, pitch)) {
+                    const int32_t center_x =
+                        (int32_t)(((int64_t)start_point.position_x + (int64_t)end_point.position_x) / 2LL);
+                    const int32_t center_y =
+                        (int32_t)(((int64_t)start_point.position_y + (int64_t)end_point.position_y) / 2LL);
+                    const double world_center_x = (double)(center_x + params->world_offset_x);
+                    const double world_center_y = (double)(center_y + params->world_offset_y);
+                    const int32_t left_x = fast_round_to_int32(origin_screen_x + (world_center_x - half_pitch_world) * scale);
+                    const int32_t right_x = fast_round_to_int32(origin_screen_x + (world_center_x + half_pitch_world) * scale);
+                    const int32_t top_y = fast_round_to_int32(origin_screen_y + (world_center_y - half_pitch_world) * scale);
+                    const int32_t bottom_y = fast_round_to_int32(origin_screen_y + (world_center_y + half_pitch_world) * scale);
+                    if (right_x < canvas->clip_min_x || left_x >= canvas->clip_max_x ||
+                        bottom_y < canvas->clip_min_y || top_y >= canvas->clip_max_y) {
+                        continue;
+                    }
+                    if (block_dedup_try_insert(params->block_dedup, chain.color_block_index, center_x, center_y, visual_flags)) {
+                        draw_cross_block_square(
+                            canvas,
+                            left_x,
+                            top_y,
+                            right_x,
+                            bottom_y,
+                            base_rgb,
+                            visual_flags,
+                            leave_gap,
+                            draw_light_border
+                        );
+                        expand_screen_rect_bounds(
+                            &has_drawn_bounds,
+                            &drawn_min_x,
+                            &drawn_min_y,
+                            &drawn_max_x,
+                            &drawn_max_y,
+                            left_x - 1,
+                            top_y - 1,
+                            right_x + 2,
+                            bottom_y + 2
+                        );
+                    }
+                } else {
+                    const int32_t start_x = fast_round_to_int32(
+                        origin_screen_x + (double)(start_point.position_x + params->world_offset_x) * scale
+                    );
+                    const int32_t start_y = fast_round_to_int32(
+                        origin_screen_y + (double)(start_point.position_y + params->world_offset_y) * scale
+                    );
+                    const int32_t end_x = fast_round_to_int32(
+                        origin_screen_x + (double)(end_point.position_x + params->world_offset_x) * scale
+                    );
+                    const int32_t end_y = fast_round_to_int32(
+                        origin_screen_y + (double)(end_point.position_y + params->world_offset_y) * scale
+                    );
+                    draw_blocks_non_diagonal_segment(
+                        canvas,
+                        params,
+                        chain.color_block_index,
+                        start_point,
+                        end_point,
+                        start_x,
+                        start_y,
+                        end_x,
+                        end_y,
+                        pitch,
+                        visual_flags,
+                        line_color,
+                        dimmed_color,
+                        draw_thick_outline
+                    );
+                    int32_t seg_min_x = start_x;
+                    int32_t seg_max_x = end_x;
+                    if (end_x < start_x) {
+                        seg_min_x = end_x;
+                        seg_max_x = start_x;
+                    }
+                    int32_t seg_min_y = start_y;
+                    int32_t seg_max_y = end_y;
+                    if (end_y < start_y) {
+                        seg_min_y = end_y;
+                        seg_max_y = start_y;
+                    }
+                    expand_screen_rect_bounds(
+                        &has_drawn_bounds,
+                        &drawn_min_x,
+                        &drawn_min_y,
+                        &drawn_max_x,
+                        &drawn_max_y,
+                        seg_min_x - 2,
+                        seg_min_y - 2,
+                        seg_max_x + 3,
+                        seg_max_y + 3
+                    );
+                }
+            }
+        }
+        if (has_drawn_bounds && bounds_min_x_out != nullptr && bounds_min_y_out != nullptr &&
+            bounds_max_x_out != nullptr && bounds_max_y_out != nullptr) {
+            *bounds_min_x_out = drawn_min_x;
+            *bounds_min_y_out = drawn_min_y;
+            *bounds_max_x_out = drawn_max_x;
+            *bounds_max_y_out = drawn_max_y;
+        }
+        return;
+    }
+
+    const bool thread_mode = (!use_fast_sampled_mode && params->view_mode == VIEW_MODE_THREAD);
+    int32_t stroke_px = 1;
+    if (thread_mode) {
+        stroke_px = compute_thread_stroke_px(params->thread_thickness_index, scale);
+    }
+    const int32_t cull_margin = stroke_px + 2;
+    size_t visited_segment_counter = 0U;
+
+    for (size_t span_index = 0U; span_index < span_count; span_index += 1U) {
+        const DragSegmentSpan span = spans[span_index];
+        if ((size_t)span.chain_index >= design->chain_count) {
+            continue;
+        }
+        const StitchChain chain = design->chains[span.chain_index];
+        if (chain.point_count < 2U || chain.color_block_index >= design->block_count ||
+            !design->blocks[chain.color_block_index].enabled) {
+            continue;
+        }
+        const size_t chain_segments = chain.point_count - 1U;
+        const size_t start_seg = (size_t)span.start_local;
+        size_t end_seg = start_seg + (size_t)span.segment_count;
+        if (end_seg > chain_segments) {
+            end_seg = chain_segments;
+        }
+        if (start_seg >= end_seg) {
+            continue;
+        }
+
+        const RgbColor base_rgb = design->blocks[chain.color_block_index].display_color;
+        uint32_t core_color = pack_rgb_pixel(base_rgb.red, base_rgb.green, base_rgb.blue);
+        uint32_t outline_color = core_color;
+        uint32_t dimmed_core = make_dimmed_color(base_rgb);
+        uint32_t dimmed_outline = dimmed_core;
+        if (thread_mode) {
+            compute_thread_colors(base_rgb, false, &core_color, &outline_color);
+            compute_thread_colors(base_rgb, true, &dimmed_core, &dimmed_outline);
+        }
+
+        const StitchPoint *chain_points = &design->points[chain.point_offset];
+        for (size_t local_index = start_seg; local_index < end_seg; local_index += 1U) {
+            const size_t current_sample = visited_segment_counter;
+            visited_segment_counter += 1U;
+            if (use_fast_sampled_mode && (current_sample % sample_stride) != 0U) {
+                continue;
+            }
+            const StitchPoint first_point = chain_points[local_index];
+            const StitchPoint next_point = chain_points[local_index + 1U];
+            const int32_t start_x = fast_round_to_int32(
+                origin_screen_x + (double)(first_point.position_x + params->world_offset_x) * scale
+            );
+            const int32_t start_y = fast_round_to_int32(
+                origin_screen_y + (double)(first_point.position_y + params->world_offset_y) * scale
+            );
+            const int32_t end_x = fast_round_to_int32(
+                origin_screen_x + (double)(next_point.position_x + params->world_offset_x) * scale
+            );
+            const int32_t end_y = fast_round_to_int32(
+                origin_screen_y + (double)(next_point.position_y + params->world_offset_y) * scale
+            );
+            const bool inside_viewport =
+                !((start_x < canvas->clip_min_x - cull_margin && end_x < canvas->clip_min_x - cull_margin) ||
+                  (start_x >= canvas->clip_max_x + cull_margin && end_x >= canvas->clip_max_x + cull_margin) ||
+                  (start_y < canvas->clip_min_y - cull_margin && end_y < canvas->clip_min_y - cull_margin) ||
+                  (start_y >= canvas->clip_max_y + cull_margin && end_y >= canvas->clip_max_y + cull_margin));
+            if (inside_viewport) {
+                draw_styled_segment_thread_or_line(
+                    canvas,
+                    start_x,
+                    start_y,
+                    end_x,
+                    end_y,
+                    thread_mode,
+                    stroke_px,
+                    visual_flags,
+                    core_color,
+                    outline_color,
+                    dimmed_core,
+                    dimmed_outline
+                );
+                int32_t seg_min_x = start_x;
+                int32_t seg_max_x = end_x;
+                if (end_x < start_x) {
+                    seg_min_x = end_x;
+                    seg_max_x = start_x;
+                }
+                int32_t seg_min_y = start_y;
+                int32_t seg_max_y = end_y;
+                if (end_y < start_y) {
+                    seg_min_y = end_y;
+                    seg_max_y = start_y;
+                }
+                expand_screen_rect_bounds(
+                    &has_drawn_bounds,
+                    &drawn_min_x,
+                    &drawn_min_y,
+                    &drawn_max_x,
+                    &drawn_max_y,
+                    seg_min_x - cull_margin,
+                    seg_min_y - cull_margin,
+                    seg_max_x + cull_margin + 1,
+                    seg_max_y + cull_margin + 1
+                );
+            }
         }
     }
 

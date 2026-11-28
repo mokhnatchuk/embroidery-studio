@@ -2179,6 +2179,228 @@ size_t select_crosses_in_rectangle_mask(
     return selected_count;
 }
 
+size_t select_segments_in_rectangle_mask(
+    const StitchDesign *design,
+    CrossGridInfo grid,
+    CutRectangle selection_rectangle,
+    uint8_t *segment_mask,
+    size_t mask_length
+) {
+    if (design == nullptr || segment_mask == nullptr || mask_length == 0U) {
+        return 0U;
+    }
+    if (grid.detected_from_design) {
+        const size_t cross_count = select_crosses_in_rectangle_mask(
+            design,
+            grid,
+            selection_rectangle,
+            segment_mask,
+            mask_length
+        );
+        if (cross_count > 0U) {
+            return cross_count;
+        }
+    }
+
+    if (selection_rectangle.minimum_x > selection_rectangle.maximum_x) {
+        const int32_t swap_x = selection_rectangle.minimum_x;
+        selection_rectangle.minimum_x = selection_rectangle.maximum_x;
+        selection_rectangle.maximum_x = swap_x;
+    }
+    if (selection_rectangle.minimum_y > selection_rectangle.maximum_y) {
+        const int32_t swap_y = selection_rectangle.minimum_y;
+        selection_rectangle.minimum_y = selection_rectangle.maximum_y;
+        selection_rectangle.maximum_y = swap_y;
+    }
+
+    size_t selected_count = 0U;
+    size_t flat_segment_index = 0U;
+    for (size_t chain_index = 0U; chain_index < design->chain_count; chain_index += 1U) {
+        const StitchChain chain = design->chains[chain_index];
+        if (chain.point_count < 2U) {
+            continue;
+        }
+        const bool block_enabled =
+            chain.color_block_index < design->block_count &&
+            design->blocks[chain.color_block_index].enabled;
+        const size_t chain_segments = chain.point_count - 1U;
+        if (!block_enabled) {
+            flat_segment_index += chain_segments;
+            continue;
+        }
+        for (size_t local_index = 0U; local_index < chain_segments; local_index += 1U) {
+            const StitchPoint start_point = design->points[chain.point_offset + local_index];
+            const StitchPoint end_point = design->points[chain.point_offset + local_index + 1U];
+            const StitchPoint midpoint = {
+                (int32_t)(((int64_t)start_point.position_x + (int64_t)end_point.position_x) / 2LL),
+                (int32_t)(((int64_t)start_point.position_y + (int64_t)end_point.position_y) / 2LL)
+            };
+            if (flat_segment_index < mask_length &&
+                point_is_inside_rectangle(midpoint, selection_rectangle)) {
+                segment_mask[flat_segment_index] = 1U;
+                selected_count += 1U;
+            }
+            flat_segment_index += 1U;
+        }
+    }
+    return selected_count;
+}
+
+int32_t compute_drag_step_offset(int32_t raw_delta, int32_t pitch_units, bool free_mode) {
+    if (free_mode) {
+        return raw_delta;
+    }
+    int32_t safe_pitch = pitch_units;
+    if (safe_pitch < MIN_CROSS_PITCH_UNITS) {
+        safe_pitch = DEFAULT_CROSS_PITCH_UNITS;
+    }
+    const int32_t step_count = floor_divide_int32(raw_delta + safe_pitch / 2, safe_pitch);
+    const int64_t snapped_delta = (int64_t)step_count * (int64_t)safe_pitch;
+    if (snapped_delta < -MAX_COORDINATE_MAGNITUDE) {
+        return (int32_t)(-MAX_COORDINATE_MAGNITUDE);
+    }
+    if (snapped_delta > MAX_COORDINATE_MAGNITUDE) {
+        return (int32_t)MAX_COORDINATE_MAGNITUDE;
+    }
+    return (int32_t)snapped_delta;
+}
+
+bool collect_masked_segment_spans(
+    const StitchDesign *design,
+    const uint8_t *segment_mask,
+    size_t mask_length,
+    DragSegmentSpan **spans_io,
+    size_t *span_count_out,
+    size_t *span_capacity_io,
+    CutRectangle *bounds_out,
+    size_t *selected_segments_out
+) {
+    if (span_count_out != nullptr) {
+        *span_count_out = 0U;
+    }
+    if (selected_segments_out != nullptr) {
+        *selected_segments_out = 0U;
+    }
+    if (bounds_out != nullptr) {
+        *bounds_out = (CutRectangle){};
+    }
+    if (design == nullptr || segment_mask == nullptr || mask_length == 0U ||
+        spans_io == nullptr || span_count_out == nullptr || span_capacity_io == nullptr) {
+        return false;
+    }
+
+    size_t span_count = 0U;
+    size_t selected_segments = 0U;
+    bool has_bounds = false;
+    int32_t min_x = 0;
+    int32_t max_x = 0;
+    int32_t min_y = 0;
+    int32_t max_y = 0;
+    size_t flat_segment_index = 0U;
+
+    for (size_t chain_index = 0U; chain_index < design->chain_count; chain_index += 1U) {
+        const StitchChain chain = design->chains[chain_index];
+        if (chain.point_count < 2U) {
+            continue;
+        }
+        const size_t chain_segments = chain.point_count - 1U;
+        if (chain.color_block_index >= design->block_count ||
+            !design->blocks[chain.color_block_index].enabled) {
+            flat_segment_index += chain_segments;
+            continue;
+        }
+
+        const StitchPoint *chain_points = &design->points[chain.point_offset];
+        size_t local_segment = 0U;
+        while (local_segment < chain_segments && flat_segment_index + local_segment < mask_length) {
+            while (local_segment < chain_segments &&
+                   flat_segment_index + local_segment < mask_length &&
+                   segment_mask[flat_segment_index + local_segment] == 0U) {
+                local_segment += 1U;
+            }
+            if (local_segment >= chain_segments || flat_segment_index + local_segment >= mask_length) {
+                break;
+            }
+            const size_t run_start = local_segment;
+            while (local_segment < chain_segments &&
+                   flat_segment_index + local_segment < mask_length &&
+                   segment_mask[flat_segment_index + local_segment] != 0U) {
+                local_segment += 1U;
+            }
+            const size_t run_count = local_segment - run_start;
+            if (run_count == 0U) {
+                continue;
+            }
+
+            if (span_count >= *span_capacity_io) {
+                size_t next_capacity = *span_capacity_io;
+                if (next_capacity < 64U) {
+                    next_capacity = 64U;
+                } else if (ckd_mul(&next_capacity, next_capacity, (size_t)2U)) {
+                    return false;
+                }
+                size_t alloc_bytes = 0U;
+                if (ckd_mul(&alloc_bytes, next_capacity, sizeof(DragSegmentSpan))) {
+                    return false;
+                }
+                DragSegmentSpan *grown = (DragSegmentSpan *)realloc(*spans_io, alloc_bytes);
+                if (grown == nullptr) {
+                    return false;
+                }
+                *spans_io = grown;
+                *span_capacity_io = next_capacity;
+            }
+
+            (*spans_io)[span_count] = (DragSegmentSpan){
+                .chain_index = (uint32_t)chain_index,
+                .start_local = (uint32_t)run_start,
+                .segment_count = (uint32_t)run_count
+            };
+            span_count += 1U;
+            selected_segments += run_count;
+
+            for (size_t point_offset = run_start; point_offset <= run_start + run_count; point_offset += 1U) {
+                const StitchPoint point = chain_points[point_offset];
+                if (!has_bounds) {
+                    min_x = point.position_x;
+                    max_x = point.position_x;
+                    min_y = point.position_y;
+                    max_y = point.position_y;
+                    has_bounds = true;
+                } else {
+                    if (point.position_x < min_x) {
+                        min_x = point.position_x;
+                    }
+                    if (point.position_x > max_x) {
+                        max_x = point.position_x;
+                    }
+                    if (point.position_y < min_y) {
+                        min_y = point.position_y;
+                    }
+                    if (point.position_y > max_y) {
+                        max_y = point.position_y;
+                    }
+                }
+            }
+        }
+        flat_segment_index += chain_segments;
+    }
+
+    *span_count_out = span_count;
+    if (selected_segments_out != nullptr) {
+        *selected_segments_out = selected_segments;
+    }
+    if (bounds_out != nullptr && has_bounds) {
+        *bounds_out = (CutRectangle){
+            .minimum_x = min_x,
+            .minimum_y = min_y,
+            .maximum_x = max_x,
+            .maximum_y = max_y
+        };
+    }
+    return span_count > 0U;
+}
+
 static int64_t point_to_segment_distance_squared(
     int32_t query_x,
     int32_t query_y,
@@ -2350,6 +2572,146 @@ bool find_nearest_chain_at_point_indexed(
     }
 
     return found;
+}
+
+static bool entry_hits_selected_segment(
+    const StitchDesign *design,
+    SpatialSegmentEntry entry,
+    const uint8_t *segment_mask,
+    size_t mask_length,
+    int32_t world_x,
+    int32_t world_y,
+    int64_t max_distance_squared
+) {
+    if ((size_t)entry.flat_index >= mask_length || segment_mask[entry.flat_index] == 0U) {
+        return false;
+    }
+    if ((size_t)entry.chain_index >= design->chain_count) {
+        return false;
+    }
+    const StitchChain chain = design->chains[entry.chain_index];
+    if (chain.color_block_index >= design->block_count ||
+        !design->blocks[chain.color_block_index].enabled ||
+        (size_t)entry.local_index + 1U >= chain.point_count) {
+        return false;
+    }
+    const int64_t distance_squared = point_to_segment_distance_squared(
+        world_x,
+        world_y,
+        design->points[chain.point_offset + (size_t)entry.local_index],
+        design->points[chain.point_offset + (size_t)entry.local_index + 1U]
+    );
+    return distance_squared <= max_distance_squared;
+}
+
+bool point_hits_selected_segment_indexed(
+    const StitchDesign *design,
+    const DesignSpatialIndex *index,
+    const uint8_t *segment_mask,
+    size_t mask_length,
+    int32_t world_x,
+    int32_t world_y,
+    int32_t maximum_distance_units
+) {
+    if (design == nullptr || segment_mask == nullptr || mask_length == 0U || maximum_distance_units < 0) {
+        return false;
+    }
+    const int64_t max_distance_squared =
+        (int64_t)maximum_distance_units * (int64_t)maximum_distance_units;
+
+    if (index == nullptr || !index->valid || index->cell_offsets == nullptr || index->cell_size <= 0) {
+        size_t flat_segment = 0U;
+        for (size_t chain_index = 0U; chain_index < design->chain_count; chain_index += 1U) {
+            const StitchChain chain = design->chains[chain_index];
+            if (chain.point_count < 2U) {
+                continue;
+            }
+            const size_t chain_segments = chain.point_count - 1U;
+            if (chain.color_block_index >= design->block_count ||
+                !design->blocks[chain.color_block_index].enabled) {
+                flat_segment += chain_segments;
+                continue;
+            }
+            for (size_t local_index = 0U; local_index < chain_segments; local_index += 1U) {
+                if (flat_segment + local_index < mask_length &&
+                    segment_mask[flat_segment + local_index] != 0U) {
+                    const int64_t distance_squared = point_to_segment_distance_squared(
+                        world_x,
+                        world_y,
+                        design->points[chain.point_offset + local_index],
+                        design->points[chain.point_offset + local_index + 1U]
+                    );
+                    if (distance_squared <= max_distance_squared) {
+                        return true;
+                    }
+                }
+            }
+            flat_segment += chain_segments;
+        }
+        return false;
+    }
+
+    const int64_t expanded_radius =
+        (int64_t)maximum_distance_units + (int64_t)index->max_cell_segment_half_span;
+    int32_t clamped_radius = INT32_MAX / 4;
+    if (expanded_radius < (int64_t)clamped_radius) {
+        clamped_radius = (int32_t)expanded_radius;
+    }
+
+    int32_t min_col = floor_divide_int32(world_x - clamped_radius - index->origin_x, index->cell_size);
+    int32_t max_col = floor_divide_int32(world_x + clamped_radius - index->origin_x, index->cell_size);
+    int32_t min_row = floor_divide_int32(world_y - clamped_radius - index->origin_y, index->cell_size);
+    int32_t max_row = floor_divide_int32(world_y + clamped_radius - index->origin_y, index->cell_size);
+    if (min_col < 0) {
+        min_col = 0;
+    }
+    if (max_col >= index->grid_cols) {
+        max_col = index->grid_cols - 1;
+    }
+    if (min_row < 0) {
+        min_row = 0;
+    }
+    if (max_row >= index->grid_rows) {
+        max_row = index->grid_rows - 1;
+    }
+
+    if (index->entries != nullptr && min_col <= max_col && min_row <= max_row) {
+        for (int32_t row = min_row; row <= max_row; row += 1) {
+            for (int32_t col = min_col; col <= max_col; col += 1) {
+                const size_t cell_index = (size_t)row * (size_t)index->grid_cols + (size_t)col;
+                const uint32_t begin = index->cell_offsets[cell_index];
+                const uint32_t end = index->cell_offsets[cell_index + 1U];
+                for (uint32_t slot = begin; slot < end; slot += 1U) {
+                    if (entry_hits_selected_segment(
+                            design,
+                            index->entries[slot],
+                            segment_mask,
+                            mask_length,
+                            world_x,
+                            world_y,
+                            max_distance_squared
+                        )) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+
+    for (size_t overflow_index = 0U; overflow_index < index->overflow_count; overflow_index += 1U) {
+        if (entry_hits_selected_segment(
+                design,
+                index->overflow_entries[overflow_index],
+                segment_mask,
+                mask_length,
+                world_x,
+                world_y,
+                max_distance_squared
+            )) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static void enqueue_spatial_neighbors_for_point(
@@ -2725,6 +3087,14 @@ bool delete_masked_segments(
                 )) {
                 goto cleanup;
             }
+            if (result->chain_count > 0U) {
+                if (!cut_at_start && chain.start_was_cut) {
+                    result->chains[result->chain_count - 1U].start_was_cut = true;
+                }
+                if (!cut_at_end && chain.end_was_cut) {
+                    result->chains[result->chain_count - 1U].end_was_cut = true;
+                }
+            }
         }
 
         flat_segment_index += total_segments;
@@ -2942,6 +3312,14 @@ bool shift_masked_segments(
                     cut_at_end
                 )) {
                 goto cleanup;
+            }
+            if (result->chain_count > 0U) {
+                if (!cut_at_start && chain.start_was_cut) {
+                    result->chains[result->chain_count - 1U].start_was_cut = true;
+                }
+                if (!cut_at_end && chain.end_was_cut) {
+                    result->chains[result->chain_count - 1U].end_was_cut = true;
+                }
             }
 
             if (result->chain_count > chain_flag_capacity) {
@@ -3657,6 +4035,678 @@ void shift_design_center(StitchDesign *design, int32_t delta_x, int32_t delta_y)
     design->has_manual_center_shift = true;
     design_mark_mutated(design);
     recompute_design_bounds(design);
+}
+
+static int64_t point_distance_squared_i64(StitchPoint first, StitchPoint second) {
+    const int64_t delta_x = (int64_t)second.position_x - (int64_t)first.position_x;
+    const int64_t delta_y = (int64_t)second.position_y - (int64_t)first.position_y;
+    return delta_x * delta_x + delta_y * delta_y;
+}
+
+static int64_t floor_divide_int64(int64_t dividend, int64_t divisor) {
+    int64_t quotient = dividend / divisor;
+    const int64_t remainder = dividend % divisor;
+    if (remainder != 0LL && ((remainder < 0LL) != (divisor < 0LL))) {
+        quotient -= 1LL;
+    }
+    return quotient;
+}
+
+static double clamp_design_scale_factor(double requested_scale) {
+    double clamped = requested_scale;
+    if (!isfinite(clamped) || clamped <= 0.0) {
+        return 1.0;
+    }
+    if (clamped < MIN_DESIGN_SCALE_FACTOR) {
+        clamped = MIN_DESIGN_SCALE_FACTOR;
+    }
+    if (clamped > MAX_DESIGN_SCALE_FACTOR) {
+        clamped = MAX_DESIGN_SCALE_FACTOR;
+    }
+    return clamped;
+}
+
+bool preview_design_scale_metrics(
+    const StitchDesign *source,
+    CrossGridInfo grid,
+    double requested_scale,
+    bool floor_pitch_for_fit,
+    double *effective_scale_out,
+    int32_t *target_pitch_out,
+    int32_t *result_width_units_out,
+    int32_t *result_height_units_out,
+    bool *cross_grid_quantized_out,
+    bool *density_warning_out
+) {
+    if (source == nullptr || !source->has_bounds) {
+        return false;
+    }
+
+    const double clamped_scale = clamp_design_scale_factor(requested_scale);
+    double effective_scale = clamped_scale;
+    int32_t target_pitch = grid.cross_pitch_units;
+    bool cross_grid_quantized = false;
+    bool density_warning = false;
+
+    if (grid.detected_from_design && grid.cross_pitch_units >= MIN_CROSS_PITCH_UNITS) {
+        const int32_t old_pitch = grid.cross_pitch_units;
+        const double raw_target_pitch = (double)old_pitch * clamped_scale;
+        int32_t candidate_pitch = 0;
+        if (floor_pitch_for_fit) {
+            candidate_pitch = (int32_t)floor(raw_target_pitch + 1e-9);
+        } else {
+            candidate_pitch = (int32_t)llround(raw_target_pitch);
+        }
+        if (candidate_pitch > MAX_CROSS_PITCH_UNITS) {
+            candidate_pitch = MAX_CROSS_PITCH_UNITS;
+        }
+        if (candidate_pitch >= 6) {
+            cross_grid_quantized = true;
+            target_pitch = candidate_pitch;
+            effective_scale = (double)target_pitch / (double)old_pitch;
+            density_warning = (target_pitch < MIN_CROSS_PITCH_UNITS);
+        } else {
+            cross_grid_quantized = false;
+            target_pitch = MIN_CROSS_PITCH_UNITS;
+            effective_scale = clamped_scale;
+            density_warning = true;
+        }
+    } else if (target_pitch < MIN_CROSS_PITCH_UNITS) {
+        target_pitch = DEFAULT_CROSS_PITCH_UNITS;
+    }
+
+    const int64_t source_width = (int64_t)source->maximum_x - (int64_t)source->minimum_x;
+    const int64_t source_height = (int64_t)source->maximum_y - (int64_t)source->minimum_y;
+    const int64_t scaled_width = llround((double)source_width * effective_scale);
+    const int64_t scaled_height = llround((double)source_height * effective_scale);
+
+    if (effective_scale_out != nullptr) {
+        *effective_scale_out = effective_scale;
+    }
+    if (target_pitch_out != nullptr) {
+        *target_pitch_out = target_pitch;
+    }
+    if (result_width_units_out != nullptr) {
+        *result_width_units_out = (int32_t)scaled_width;
+    }
+    if (result_height_units_out != nullptr) {
+        *result_height_units_out = (int32_t)scaled_height;
+    }
+    if (cross_grid_quantized_out != nullptr) {
+        *cross_grid_quantized_out = cross_grid_quantized;
+    }
+    if (density_warning_out != nullptr) {
+        *density_warning_out = density_warning;
+    }
+    return true;
+}
+
+static bool cluster_is_short_lock_range(
+    const StitchPoint *points,
+    size_t start_index,
+    size_t end_index,
+    StitchPoint anchor_point,
+    int64_t max_step_squared
+) {
+    for (size_t point_index = start_index; point_index <= end_index; point_index += 1U) {
+        if (point_distance_squared_i64(points[point_index], anchor_point) > max_step_squared) {
+            return false;
+        }
+        if (point_index < end_index &&
+            point_distance_squared_i64(points[point_index], points[point_index + 1U]) > max_step_squared) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Detects and strips existing tie-in/tie-off lock stitches so scaling rebuilds safe 0.4 mm locks. */
+static void detect_chain_lock_bounds(
+    const StitchPoint *chain_points,
+    size_t point_count,
+    bool start_was_cut,
+    bool end_was_cut,
+    size_t *body_start_out,
+    size_t *body_end_out,
+    bool *has_start_lock_out,
+    bool *has_end_lock_out
+) {
+    constexpr int64_t CUT_LOCK_MAX_SQ = 64LL;
+    constexpr int64_t IMPORTED_LOCK_MAX_SQ = 36LL;
+
+    size_t body_start = 0U;
+    size_t body_end = point_count;
+    bool has_start_lock = start_was_cut;
+    bool has_end_lock = end_was_cut;
+
+    if (start_was_cut && point_count >= 5U) {
+        if (cluster_is_short_lock_range(chain_points, 0U, 3U, chain_points[3], CUT_LOCK_MAX_SQ)) {
+            body_start = 3U;
+        }
+    } else if (!start_was_cut && point_count >= 5U) {
+        for (size_t candidate_start = 3U; candidate_start >= 2U; candidate_start -= 1U) {
+            if (candidate_start + 1U < point_count &&
+                point_distance_squared_i64(chain_points[candidate_start], chain_points[candidate_start + 1U]) >
+                    IMPORTED_LOCK_MAX_SQ &&
+                cluster_is_short_lock_range(
+                    chain_points,
+                    0U,
+                    candidate_start,
+                    chain_points[candidate_start],
+                    IMPORTED_LOCK_MAX_SQ
+                )) {
+                body_start = candidate_start;
+                has_start_lock = true;
+                break;
+            }
+        }
+    }
+
+    const size_t remaining_points = body_end - body_start;
+    if (end_was_cut && remaining_points >= 5U) {
+        const size_t anchor_index = body_end - 4U;
+        if (cluster_is_short_lock_range(
+                chain_points,
+                anchor_index,
+                body_end - 1U,
+                chain_points[anchor_index],
+                CUT_LOCK_MAX_SQ
+            )) {
+            body_end = anchor_index + 1U;
+        }
+    } else if (!end_was_cut && remaining_points >= 5U) {
+        for (size_t trim_count = 3U; trim_count >= 2U; trim_count -= 1U) {
+            if (body_end <= body_start + trim_count + 1U) {
+                continue;
+            }
+            const size_t anchor_index = body_end - 1U - trim_count;
+            if (point_distance_squared_i64(chain_points[anchor_index - 1U], chain_points[anchor_index]) >
+                    IMPORTED_LOCK_MAX_SQ &&
+                cluster_is_short_lock_range(
+                    chain_points,
+                    anchor_index,
+                    body_end - 1U,
+                    chain_points[anchor_index],
+                    IMPORTED_LOCK_MAX_SQ
+                )) {
+                body_end = anchor_index + 1U;
+                has_end_lock = true;
+                break;
+            }
+        }
+    }
+
+    if (body_end <= body_start + 1U) {
+        body_start = 0U;
+        body_end = point_count;
+    }
+
+    *body_start_out = body_start;
+    *body_end_out = body_end;
+    *has_start_lock_out = has_start_lock;
+    *has_end_lock_out = has_end_lock;
+}
+
+static bool scale_axis_preserving_grid(
+    int32_t coordinate,
+    int32_t grid_anchor,
+    int32_t old_pitch,
+    int32_t target_pitch,
+    int32_t *scaled_out
+) {
+    const int64_t relative = (int64_t)coordinate - (int64_t)grid_anchor;
+    const int64_t cell_index = floor_divide_int64(relative, (int64_t)old_pitch);
+    const int64_t remainder = relative - cell_index * (int64_t)old_pitch;
+    int64_t scaled_remainder = 0LL;
+
+    if (remainder == 0LL) {
+        scaled_remainder = 0LL;
+    } else if (remainder == (int64_t)(old_pitch / 2)) {
+        scaled_remainder = (int64_t)(target_pitch / 2);
+    } else {
+        scaled_remainder = llround((double)remainder * (double)target_pitch / (double)old_pitch);
+    }
+
+    const int64_t scaled_coord =
+        (int64_t)grid_anchor + cell_index * (int64_t)target_pitch + scaled_remainder;
+    if (scaled_coord < -MAX_COORDINATE_MAGNITUDE || scaled_coord > MAX_COORDINATE_MAGNITUDE) {
+        return false;
+    }
+    *scaled_out = (int32_t)scaled_coord;
+    return true;
+}
+
+static bool ensure_point_scratch_capacity(
+    StitchPoint **buffer_io,
+    size_t *capacity_io,
+    size_t required_count
+) {
+    if (required_count <= *capacity_io) {
+        return true;
+    }
+    size_t next_capacity = *capacity_io;
+    if (next_capacity < 256U) {
+        next_capacity = 256U;
+    }
+    while (next_capacity < required_count) {
+        size_t doubled = 0U;
+        if (ckd_mul(&doubled, next_capacity, (size_t)2U)) {
+            next_capacity = required_count;
+            break;
+        }
+        next_capacity = doubled;
+    }
+    size_t alloc_bytes = 0U;
+    if (ckd_mul(&alloc_bytes, next_capacity, sizeof(StitchPoint))) {
+        return false;
+    }
+    StitchPoint *grown = (StitchPoint *)realloc(*buffer_io, alloc_bytes);
+    if (grown == nullptr) {
+        return false;
+    }
+    *buffer_io = grown;
+    *capacity_io = next_capacity;
+    return true;
+}
+
+static bool append_subdivided_body_points(
+    const StitchPoint *filtered_points,
+    size_t filtered_count,
+    StitchPoint **subdivided_io,
+    size_t *subdivided_capacity_io,
+    size_t *subdivided_count_out,
+    size_t *subdivided_stitches_counter
+) {
+    constexpr int64_t MAX_SAFE_DIST_SQ =
+        (int64_t)MAX_SAFE_STITCH_UNITS * (int64_t)MAX_SAFE_STITCH_UNITS;
+
+    if (filtered_count < 2U) {
+        *subdivided_count_out = 0U;
+        return true;
+    }
+    if (!ensure_point_scratch_capacity(subdivided_io, subdivided_capacity_io, filtered_count)) {
+        return false;
+    }
+
+    size_t out_count = 0U;
+    (*subdivided_io)[out_count] = filtered_points[0];
+    out_count += 1U;
+
+    for (size_t point_index = 0U; point_index + 1U < filtered_count; point_index += 1U) {
+        const StitchPoint start_point = filtered_points[point_index];
+        const StitchPoint end_point = filtered_points[point_index + 1U];
+        const int64_t delta_x = (int64_t)end_point.position_x - (int64_t)start_point.position_x;
+        const int64_t delta_y = (int64_t)end_point.position_y - (int64_t)start_point.position_y;
+        int64_t abs_x = delta_x;
+        if (abs_x < 0LL) {
+            abs_x = -abs_x;
+        }
+        int64_t abs_y = delta_y;
+        if (abs_y < 0LL) {
+            abs_y = -abs_y;
+        }
+        const int64_t dist_sq = delta_x * delta_x + delta_y * delta_y;
+
+        if (abs_x > (int64_t)MAX_SAFE_STITCH_UNITS ||
+            abs_y > (int64_t)MAX_SAFE_STITCH_UNITS ||
+            dist_sq > MAX_SAFE_DIST_SQ) {
+            const double segment_length = sqrt((double)dist_sq);
+            size_t step_count = (size_t)ceil(segment_length / (double)MAX_SAFE_STITCH_UNITS);
+            if (step_count < 2U) {
+                step_count = 2U;
+            }
+            if (step_count > 16384U) {
+                return false;
+            }
+            size_t needed_count = 0U;
+            if (ckd_add(&needed_count, out_count, step_count) ||
+                !ensure_point_scratch_capacity(subdivided_io, subdivided_capacity_io, needed_count)) {
+                return false;
+            }
+            for (size_t step_index = 1U; step_index < step_count; step_index += 1U) {
+                const double ratio = (double)step_index / (double)step_count;
+                const int64_t mid_x = (int64_t)start_point.position_x + llround((double)delta_x * ratio);
+                const int64_t mid_y = (int64_t)start_point.position_y + llround((double)delta_y * ratio);
+                (*subdivided_io)[out_count] = (StitchPoint){
+                    .position_x = (int32_t)mid_x,
+                    .position_y = (int32_t)mid_y
+                };
+                out_count += 1U;
+            }
+            *subdivided_stitches_counter += (step_count - 1U);
+        }
+
+        size_t needed_after = 0U;
+        if (ckd_add(&needed_after, out_count, (size_t)1U) ||
+            !ensure_point_scratch_capacity(subdivided_io, subdivided_capacity_io, needed_after)) {
+            return false;
+        }
+        (*subdivided_io)[out_count] = end_point;
+        out_count += 1U;
+    }
+
+    *subdivided_count_out = out_count;
+    return true;
+}
+
+bool scale_stitch_design(
+    const StitchDesign *source,
+    CrossGridInfo grid,
+    double requested_scale,
+    bool floor_pitch_for_fit,
+    bool recenter_at_origin,
+    StitchDesign *result,
+    ScaleDesignReport *report_out
+) {
+    constexpr int64_t MIN_SAFE_DIST_SQ =
+        (int64_t)MIN_SAFE_STITCH_UNITS * (int64_t)MIN_SAFE_STITCH_UNITS;
+
+    bool succeeded = false;
+    StitchPoint *scaled_body = nullptr;
+    size_t scaled_capacity = 0U;
+    StitchPoint *filtered_body = nullptr;
+    size_t filtered_capacity = 0U;
+    StitchPoint *subdivided_body = nullptr;
+    size_t subdivided_capacity = 0U;
+    ScaleDesignReport report = {};
+
+    init_stitch_design(result);
+    if (report_out != nullptr) {
+        *report_out = report;
+    }
+    if (source == nullptr || source->chain_count == 0U || !source->has_bounds) {
+        goto cleanup;
+    }
+
+    double effective_scale = 1.0;
+    int32_t target_pitch = grid.cross_pitch_units;
+    bool cross_grid_quantized = false;
+    bool density_warning = false;
+    if (!preview_design_scale_metrics(
+            source,
+            grid,
+            requested_scale,
+            floor_pitch_for_fit,
+            &effective_scale,
+            &target_pitch,
+            nullptr,
+            nullptr,
+            &cross_grid_quantized,
+            &density_warning
+        )) {
+        goto cleanup;
+    }
+
+    report.applied_scale = effective_scale;
+    report.target_cross_pitch_units = target_pitch;
+    report.cross_grid_quantized = cross_grid_quantized;
+    report.density_warning = density_warning;
+
+    if (source->block_count > 0U) {
+        size_t block_bytes = 0U;
+        if (ckd_mul(&block_bytes, source->block_count, sizeof(ColorBlock)) ||
+            !design_reserve_blocks(result, source->block_count)) {
+            goto cleanup;
+        }
+        memcpy(result->blocks, source->blocks, block_bytes);
+        result->block_count = source->block_count;
+    }
+
+    size_t reserve_points = 0U;
+    size_t reserve_chains = 0U;
+    if (ckd_add(&reserve_points, source->point_count, (size_t)512U) ||
+        ckd_add(&reserve_chains, source->chain_count, (size_t)64U) ||
+        !design_reserve_points(result, reserve_points) ||
+        !design_reserve_chains(result, reserve_chains)) {
+        goto cleanup;
+    }
+
+    const int32_t center_x =
+        (int32_t)(((int64_t)source->minimum_x + (int64_t)source->maximum_x) / 2LL);
+    const int32_t center_y =
+        (int32_t)(((int64_t)source->minimum_y + (int64_t)source->maximum_y) / 2LL);
+    int32_t grid_anchor_x = center_x;
+    int32_t grid_anchor_y = center_y;
+    const int32_t old_pitch = grid.cross_pitch_units;
+    if (cross_grid_quantized && old_pitch >= MIN_CROSS_PITCH_UNITS) {
+        grid_anchor_x =
+            grid.grid_origin_x + floor_divide_int32(center_x - grid.grid_origin_x, old_pitch) * old_pitch;
+        grid_anchor_y =
+            grid.grid_origin_y + floor_divide_int32(center_y - grid.grid_origin_y, old_pitch) * old_pitch;
+    }
+
+    for (size_t chain_index = 0U; chain_index < source->chain_count; chain_index += 1U) {
+        const StitchChain chain = source->chains[chain_index];
+        if (chain.point_count < 2U || chain.color_block_index >= source->block_count) {
+            continue;
+        }
+        const StitchPoint *chain_points = &source->points[chain.point_offset];
+
+        size_t body_start = 0U;
+        size_t body_end = chain.point_count;
+        bool has_start_lock = false;
+        bool has_end_lock = false;
+        detect_chain_lock_bounds(
+            chain_points,
+            chain.point_count,
+            chain.start_was_cut,
+            chain.end_was_cut,
+            &body_start,
+            &body_end,
+            &has_start_lock,
+            &has_end_lock
+        );
+        const size_t body_count = body_end - body_start;
+        if (body_count < 2U) {
+            continue;
+        }
+
+        if (!ensure_point_scratch_capacity(&scaled_body, &scaled_capacity, body_count) ||
+            !ensure_point_scratch_capacity(&filtered_body, &filtered_capacity, body_count)) {
+            goto cleanup;
+        }
+
+        for (size_t local_index = 0U; local_index < body_count; local_index += 1U) {
+            const StitchPoint source_point = chain_points[body_start + local_index];
+            int32_t next_x = 0;
+            int32_t next_y = 0;
+            if (cross_grid_quantized) {
+                if (!scale_axis_preserving_grid(source_point.position_x, grid_anchor_x, old_pitch, target_pitch, &next_x) ||
+                    !scale_axis_preserving_grid(source_point.position_y, grid_anchor_y, old_pitch, target_pitch, &next_y)) {
+                    goto cleanup;
+                }
+            } else {
+                const int64_t scaled_x =
+                    (int64_t)center_x + llround((double)((int64_t)source_point.position_x - (int64_t)center_x) * effective_scale);
+                const int64_t scaled_y =
+                    (int64_t)center_y + llround((double)((int64_t)source_point.position_y - (int64_t)center_y) * effective_scale);
+                if (scaled_x < -MAX_COORDINATE_MAGNITUDE || scaled_x > MAX_COORDINATE_MAGNITUDE ||
+                    scaled_y < -MAX_COORDINATE_MAGNITUDE || scaled_y > MAX_COORDINATE_MAGNITUDE) {
+                    goto cleanup;
+                }
+                next_x = (int32_t)scaled_x;
+                next_y = (int32_t)scaled_y;
+            }
+            scaled_body[local_index] = (StitchPoint){.position_x = next_x, .position_y = next_y};
+        }
+
+        /* Filter dangerous interior micro-stitches (< 0.5 mm) while preserving exact chain anchors. */
+        size_t filtered_count = 0U;
+        filtered_body[filtered_count] = scaled_body[0];
+        filtered_count += 1U;
+        for (size_t local_index = 1U; local_index + 1U < body_count; local_index += 1U) {
+            if (point_distance_squared_i64(filtered_body[filtered_count - 1U], scaled_body[local_index]) <
+                MIN_SAFE_DIST_SQ) {
+                report.filtered_micro_stitches += 1U;
+                continue;
+            }
+            filtered_body[filtered_count] = scaled_body[local_index];
+            filtered_count += 1U;
+        }
+
+        const StitchPoint final_point = scaled_body[body_count - 1U];
+        while (filtered_count >= 2U &&
+               point_distance_squared_i64(filtered_body[filtered_count - 1U], final_point) <
+                   MIN_SAFE_DIST_SQ) {
+            filtered_count -= 1U;
+            report.filtered_micro_stitches += 1U;
+        }
+        if (point_distance_squared_i64(filtered_body[filtered_count - 1U], final_point) >=
+            MIN_SAFE_DIST_SQ) {
+            filtered_body[filtered_count] = final_point;
+            filtered_count += 1U;
+        } else {
+            report.filtered_micro_stitches += 1U;
+        }
+
+        if (filtered_count < 2U) {
+            continue;
+        }
+
+        size_t subdivided_count = 0U;
+        if (!append_subdivided_body_points(
+                filtered_body,
+                filtered_count,
+                &subdivided_body,
+                &subdivided_capacity,
+                &subdivided_count,
+                &report.subdivided_long_stitches
+            )) {
+            goto cleanup;
+        }
+        if (subdivided_count < 2U) {
+            continue;
+        }
+
+        if (!append_locked_subchain(
+                result,
+                subdivided_body,
+                0U,
+                subdivided_count,
+                chain.color_block_index,
+                has_start_lock,
+                has_end_lock
+            )) {
+            goto cleanup;
+        }
+        if (has_start_lock) {
+            report.preserved_lock_ends += 1U;
+        }
+        if (has_end_lock) {
+            report.preserved_lock_ends += 1U;
+        }
+    }
+
+    if (result->chain_count == 0U || !compact_non_empty_blocks(result)) {
+        goto cleanup;
+    }
+    recompute_design_bounds(result);
+    if (recenter_at_origin) {
+        center_stitch_design(result);
+    }
+
+    if (report_out != nullptr) {
+        *report_out = report;
+    }
+    succeeded = true;
+
+cleanup:
+    free(subdivided_body);
+    free(filtered_body);
+    free(scaled_body);
+    if (!succeeded) {
+        free_stitch_design(result);
+    }
+    return succeeded;
+}
+
+bool fit_design_to_hoop(
+    const StitchDesign *source,
+    CrossGridInfo grid,
+    int32_t hoop_width_units,
+    int32_t hoop_height_units,
+    int32_t margin_units,
+    StitchDesign *result,
+    ScaleDesignReport *report_out
+) {
+    init_stitch_design(result);
+    if (source == nullptr || source->chain_count == 0U || !source->has_bounds) {
+        return false;
+    }
+    if (margin_units < 0 ||
+        hoop_width_units <= margin_units * 2 ||
+        hoop_height_units <= margin_units * 2) {
+        return false;
+    }
+
+    const int32_t inner_width = hoop_width_units - margin_units * 2;
+    const int32_t inner_height = hoop_height_units - margin_units * 2;
+    const int64_t source_width = (int64_t)source->maximum_x - (int64_t)source->minimum_x;
+    const int64_t source_height = (int64_t)source->maximum_y - (int64_t)source->minimum_y;
+    if (source_width <= 0LL && source_height <= 0LL) {
+        return false;
+    }
+
+    double scale_x = MAX_DESIGN_SCALE_FACTOR;
+    double scale_y = MAX_DESIGN_SCALE_FACTOR;
+    if (source_width > 0LL) {
+        scale_x = (double)inner_width / (double)source_width;
+    }
+    if (source_height > 0LL) {
+        scale_y = (double)inner_height / (double)source_height;
+    }
+    double target_scale = scale_x;
+    if (scale_y < target_scale) {
+        target_scale = scale_y;
+    }
+    target_scale = clamp_design_scale_factor(target_scale);
+
+    const int32_t half_inner_w = inner_width / 2;
+    const int32_t half_inner_h = inner_height / 2;
+
+    for (size_t attempt = 0U; attempt < 4U; attempt += 1U) {
+        StitchDesign candidate = {};
+        ScaleDesignReport candidate_report = {};
+        if (!scale_stitch_design(
+                source,
+                grid,
+                target_scale,
+                true,
+                true,
+                &candidate,
+                &candidate_report
+            )) {
+            return false;
+        }
+
+        const bool fits_inner =
+            candidate.has_bounds &&
+            candidate.minimum_x >= -half_inner_w &&
+            candidate.maximum_x <= half_inner_w &&
+            candidate.minimum_y >= -half_inner_h &&
+            candidate.maximum_y <= half_inner_h;
+
+        if (fits_inner || attempt == 3U) {
+            *result = candidate;
+            if (report_out != nullptr) {
+                *report_out = candidate_report;
+            }
+            return true;
+        }
+
+        free_stitch_design(&candidate);
+        if (candidate_report.cross_grid_quantized &&
+            grid.cross_pitch_units >= MIN_CROSS_PITCH_UNITS &&
+            candidate_report.target_cross_pitch_units > 6) {
+            target_scale =
+                (double)(candidate_report.target_cross_pitch_units - 1) / (double)grid.cross_pitch_units;
+        } else {
+            target_scale *= 0.98;
+        }
+        target_scale = clamp_design_scale_factor(target_scale);
+    }
+
+    return false;
 }
 
 void history_init(EditHistory *history) {
