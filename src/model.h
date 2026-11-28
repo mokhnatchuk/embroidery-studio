@@ -139,6 +139,33 @@ typedef enum : uint8_t {
     CROSS_STYLE_LAYERED = 2U
 } CrossStitchStyle;
 
+typedef enum : uint8_t {
+    CROSS_ROUTE_DANISH = 0U,
+    CROSS_ROUTE_ZIGZAG = 1U
+} CrossRouteMode;
+
+constexpr size_t MAX_SAMPLED_VISITS = 8U;
+constexpr size_t MAX_SAMPLED_POINTS = 128U;
+
+typedef struct {
+    int16_t rel_x;
+    int16_t rel_y;
+} SampledRelPoint;
+
+typedef struct {
+    uint16_t point_offset;
+    uint16_t point_count;
+} SampledCellVisit;
+
+typedef struct {
+    SampledRelPoint points[MAX_SAMPLED_POINTS];
+    SampledCellVisit visits[MAX_SAMPLED_VISITS];
+    uint16_t total_point_count;
+    uint8_t visit_count;
+    int32_t cell_pitch_units;
+    bool valid;
+} SampledCellTemplate;
+
 typedef struct {
     int32_t cross_pitch_units;
     int32_t grid_origin_x;
@@ -147,6 +174,9 @@ typedef struct {
     int32_t raw_detected_passes;
     CrossTopDiagonal top_diagonal;
     CrossStitchStyle cross_style;
+    CrossRouteMode route_mode;
+    SampledCellTemplate sampled;
+    bool use_sampled_template;
     size_t diagonal_stitch_count;
     bool detected_from_design;
 } CrossGridInfo;
@@ -160,6 +190,7 @@ typedef struct {
     int32_t passes;
     CrossTopDiagonal top_diagonal;
     CrossStitchStyle cross_style;
+    CrossRouteMode route_mode;
     uint8_t cells[STRIP_MAX_GRID_DIM * STRIP_MAX_GRID_DIM];
 } StripPattern;
 

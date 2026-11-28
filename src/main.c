@@ -366,12 +366,13 @@ static bool load_design_into_editor(
     const int message_written = snprintf(
         message,
         sizeof(message),
-        "Loaded %.64s | Grid %.1fmm %dx Top:%s %s",
+        "Loaded %.64s | Grid %.1fmm %dx Top:%s %s %s",
         basename_of_path(file_path),
         (double)state->grid.cross_pitch_units * 0.1,
         state->grid.cross_passes,
         cross_top_diagonal_label(state->grid.top_diagonal),
-        cross_stitch_style_label(state->grid.cross_style)
+        cross_stitch_style_label(state->grid.cross_style),
+        cross_route_mode_label(state->grid.route_mode)
     );
     if (message_written > 0 && (size_t)message_written < sizeof(message)) {
         set_status_message(state, message);
@@ -695,6 +696,7 @@ static void open_strip_modal(EditorState *state) {
     state->strip_pattern.passes = state->grid.cross_passes;
     state->strip_pattern.top_diagonal = state->grid.top_diagonal;
     state->strip_pattern.cross_style = state->grid.cross_style;
+    state->strip_pattern.route_mode = state->grid.route_mode;
     if (state->active_color_block_index < state->design.block_count) {
         const uint8_t block_janome =
             state->design.blocks[state->active_color_block_index].janome_color_index;
@@ -1175,16 +1177,28 @@ static void execute_toolbar_command(
             clear_live_preview(state);
             clear_hover_preview(state);
             {
-                char message[160] = {};
-                (void)snprintf(
-                    message,
-                    sizeof(message),
-                    "Draw X (%.1fmm %dx Top:%s %s): LMB draw, RMB erase, X=Top, D=Style",
-                    (double)state->grid.cross_pitch_units * 0.1,
-                    state->grid.cross_passes,
-                    cross_top_diagonal_label(state->grid.top_diagonal),
-                    cross_stitch_style_label(state->grid.cross_style)
-                );
+                char message[192] = {};
+                if (state->grid.use_sampled_template && state->grid.sampled.valid) {
+                    (void)snprintf(
+                        message,
+                        sizeof(message),
+                        "Draw X (Sampled %.1fmm, %u pts, %u visits): LMB draw, RMB erase | P/X/D/Z=Synthetic",
+                        (double)state->grid.cross_pitch_units * 0.1,
+                        (unsigned int)state->grid.sampled.total_point_count,
+                        (unsigned int)state->grid.sampled.visit_count
+                    );
+                } else {
+                    (void)snprintf(
+                        message,
+                        sizeof(message),
+                        "Draw X (%.1fmm %dx Top:%s %s %s): LMB draw, RMB erase, X=Top, D=Style, Z=Route",
+                        (double)state->grid.cross_pitch_units * 0.1,
+                        state->grid.cross_passes,
+                        cross_top_diagonal_label(state->grid.top_diagonal),
+                        cross_stitch_style_label(state->grid.cross_style),
+                        cross_route_mode_label(state->grid.route_mode)
+                    );
+                }
                 set_status_message(state, message);
             }
             break;
@@ -1430,6 +1444,7 @@ static void execute_toolbar_command(
         case COMMAND_PITCH_DECREASE:
             if (state->grid.cross_pitch_units > MIN_CROSS_PITCH_UNITS) {
                 state->grid.cross_pitch_units -= 1;
+                state->grid.use_sampled_template = false;
                 state->preview_dirty = true;
                 state->needs_redraw = true;
             }
@@ -1437,11 +1452,13 @@ static void execute_toolbar_command(
         case COMMAND_PITCH_INCREASE:
             if (state->grid.cross_pitch_units < MAX_CROSS_PITCH_UNITS) {
                 state->grid.cross_pitch_units += 1;
+                state->grid.use_sampled_template = false;
                 state->preview_dirty = true;
                 state->needs_redraw = true;
             }
             break;
         case COMMAND_CYCLE_PASSES:
+            state->grid.use_sampled_template = false;
             state->grid.cross_passes += 1;
             if (state->grid.cross_passes > MAX_CROSS_PASSES) {
                 state->grid.cross_passes = MIN_CROSS_PASSES;
@@ -1453,6 +1470,7 @@ static void execute_toolbar_command(
             }
             break;
         case COMMAND_TOGGLE_CROSS_TOP_DIAGONAL:
+            state->grid.use_sampled_template = false;
             if (state->grid.top_diagonal == CROSS_TOP_BACKSLASH) {
                 state->grid.top_diagonal = CROSS_TOP_SLASH;
             } else {
@@ -1470,6 +1488,19 @@ static void execute_toolbar_command(
             }
             break;
         case COMMAND_CYCLE_CROSS_STYLE:
+            if (state->grid.use_sampled_template) {
+                state->grid.use_sampled_template = false;
+                char message[96] = {};
+                (void)snprintf(
+                    message,
+                    sizeof(message),
+                    "Exited Sampled mode -> synthetic %s (%s)",
+                    cross_stitch_style_label(state->grid.cross_style),
+                    cross_route_mode_label(state->grid.route_mode)
+                );
+                set_status_message(state, message);
+                break;
+            }
             if (state->grid.cross_style == CROSS_STYLE_EDGE) {
                 state->grid.cross_style = CROSS_STYLE_CENTER;
             } else if (state->grid.cross_style == CROSS_STYLE_CENTER) {
@@ -1486,6 +1517,16 @@ static void execute_toolbar_command(
                     cross_stitch_style_label(state->grid.cross_style)
                 );
                 set_status_message(state, message);
+            }
+            break;
+        case COMMAND_TOGGLE_CROSS_ROUTE_MODE:
+            state->grid.use_sampled_template = false;
+            if (state->grid.route_mode == CROSS_ROUTE_DANISH) {
+                state->grid.route_mode = CROSS_ROUTE_ZIGZAG;
+                set_status_message(state, "Cross route mode: Zig (zigzag /\\/\\/\\ zero inner edges)");
+            } else {
+                state->grid.route_mode = CROSS_ROUTE_DANISH;
+                set_status_message(state, "Cross route mode: Row (Danish row-wise //// + \\\\\\\\)");
             }
             break;
         case COMMAND_OPTIMIZE_CROSS_ROUTE:
@@ -1529,7 +1570,8 @@ static void execute_toolbar_command(
                 (void)snprintf(
                     message,
                     sizeof(message),
-                    "Danish route (%zu X): chains %zu->%zu, jumps %zu->%zu, stitches %zu->%zu",
+                    "%s route (%zu X): chains %zu->%zu, jumps %zu->%zu, stitches %zu->%zu",
+                    cross_route_mode_label(state->grid.route_mode),
                     report.optimized_cross_count,
                     report.chains_before,
                     report.chains_after,
@@ -1839,6 +1881,8 @@ static void handle_strip_command(
                 state->grid.cross_passes = state->strip_pattern.passes;
                 state->grid.top_diagonal = state->strip_pattern.top_diagonal;
                 state->grid.cross_style = state->strip_pattern.cross_style;
+                state->grid.route_mode = state->strip_pattern.route_mode;
+                state->grid.use_sampled_template = false;
                 clear_pending_discard(host);
                 editor_mark_design_changed(state, true);
                 history_clear(&state->history);
@@ -2284,17 +2328,32 @@ static void handle_canvas_tool_mouse_down(
             if (matched_cross) {
                 state->grid = picked_profile;
                 state->preview_dirty = true;
-                (void)snprintf(
-                    message,
-                    sizeof(message),
-                    "Picked Block #%zu (JEF #%02u) | %.1fmm %dx Top:%s %s",
-                    block_index + 1U,
-                    (unsigned int)block.janome_color_index,
-                    (double)state->grid.cross_pitch_units * 0.1,
-                    state->grid.cross_passes,
-                    cross_top_diagonal_label(state->grid.top_diagonal),
-                    cross_stitch_style_label(state->grid.cross_style)
-                );
+                if (state->grid.use_sampled_template && state->grid.sampled.valid) {
+                    (void)snprintf(
+                        message,
+                        sizeof(message),
+                        "Picked Block #%zu (JEF #%02u) | Sampled %.1fmm (%u pts, %u visits) | %s",
+                        block_index + 1U,
+                        (unsigned int)block.janome_color_index,
+                        (double)state->grid.cross_pitch_units * 0.1,
+                        (unsigned int)state->grid.sampled.total_point_count,
+                        (unsigned int)state->grid.sampled.visit_count,
+                        cross_route_mode_label(state->grid.route_mode)
+                    );
+                } else {
+                    (void)snprintf(
+                        message,
+                        sizeof(message),
+                        "Picked Block #%zu (JEF #%02u) | %.1fmm %dx Top:%s %s %s",
+                        block_index + 1U,
+                        (unsigned int)block.janome_color_index,
+                        (double)state->grid.cross_pitch_units * 0.1,
+                        state->grid.cross_passes,
+                        cross_top_diagonal_label(state->grid.top_diagonal),
+                        cross_stitch_style_label(state->grid.cross_style),
+                        cross_route_mode_label(state->grid.route_mode)
+                    );
+                }
             } else {
                 (void)snprintf(
                     message,
@@ -3256,6 +3315,9 @@ static void handle_key_down(
             break;
         case SDLK_D:
             execute_toolbar_command(host, state, COMMAND_CYCLE_CROSS_STYLE, canvas_width, canvas_height);
+            break;
+        case SDLK_Z:
+            execute_toolbar_command(host, state, COMMAND_TOGGLE_CROSS_ROUTE_MODE, canvas_width, canvas_height);
             break;
         case SDLK_O:
             execute_toolbar_command(host, state, COMMAND_OPTIMIZE_CROSS_ROUTE, canvas_width, canvas_height);

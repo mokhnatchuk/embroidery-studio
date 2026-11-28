@@ -58,6 +58,7 @@ bool detect_cross_profile_at_point(
 );
 const char *cross_top_diagonal_label(CrossTopDiagonal top_diagonal);
 const char *cross_stitch_style_label(CrossStitchStyle cross_style);
+const char *cross_route_mode_label(CrossRouteMode route_mode);
 
 bool is_cross_diagonal_for_pitch(
     StitchPoint start_point,

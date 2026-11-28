@@ -1698,18 +1698,23 @@ EditorLayout compute_editor_layout(
         add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + r1_w1 + r1_w2 + r1_w3 + 3 * prop_gap, prop_y, r1_w4, row_h, COMMAND_CYCLE_PASSES, label_buf, false, false, false, false, false, no_swatch);
         prop_y += row_step;
 
-        /* Row 2: Detected/manual cross profile: top diagonal (\ or /) and stitch style. */
-        const int32_t prof_w1 = (inner_w - prop_gap) / 2;
-        const int32_t prof_w2 = inner_w - prop_gap - prof_w1;
+        /* Row 2: Cross profile: top diagonal (\ or /), style or Sampled indicator, and Row/Zig route mode. */
+        const bool is_sampled = state->grid.use_sampled_template && state->grid.sampled.valid;
+        const int32_t prof_w1 = scale_ui_px(ui_scale, 76);
+        const int32_t prof_w2 = scale_ui_px(ui_scale, 104);
+        const int32_t prof_w3 = inner_w - (prof_w1 + prof_w2 + 2 * prop_gap);
         (void)snprintf(label_buf, sizeof(label_buf), "Top:%s", cross_top_diagonal_label(state->grid.top_diagonal));
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x, prop_y, prof_w1, row_h, COMMAND_TOGGLE_CROSS_TOP_DIAGONAL, label_buf, state->grid.top_diagonal == CROSS_TOP_SLASH, false, false, false, false, no_swatch);
-        const char *short_style_label = "Sty:Edge";
-        if (state->grid.cross_style == CROSS_STYLE_CENTER) {
-            short_style_label = "Sty:Ctr";
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x, prop_y, prof_w1, row_h, COMMAND_TOGGLE_CROSS_TOP_DIAGONAL, label_buf, !is_sampled && state->grid.top_diagonal == CROSS_TOP_SLASH, false, false, false, false, no_swatch);
+        const char *short_style_label = "Edge";
+        if (is_sampled) {
+            short_style_label = "Sampled";
+        } else if (state->grid.cross_style == CROSS_STYLE_CENTER) {
+            short_style_label = "Center";
         } else if (state->grid.cross_style == CROSS_STYLE_LAYERED) {
-            short_style_label = "Sty:Lay";
+            short_style_label = "Layer";
         }
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + prof_w1 + prop_gap, prop_y, prof_w2, row_h, COMMAND_CYCLE_CROSS_STYLE, short_style_label, state->grid.cross_style != CROSS_STYLE_EDGE, false, false, false, false, no_swatch);
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + prof_w1 + prop_gap, prop_y, prof_w2, row_h, COMMAND_CYCLE_CROSS_STYLE, short_style_label, !is_sampled && state->grid.cross_style != CROSS_STYLE_EDGE, is_sampled, false, false, false, no_swatch);
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + prof_w1 + prof_w2 + 2 * prop_gap, prop_y, prof_w3, row_h, COMMAND_TOGGLE_CROSS_ROUTE_MODE, cross_route_mode_label(state->grid.route_mode), !is_sampled && state->grid.route_mode == CROSS_ROUTE_ZIGZAG, false, false, false, false, no_swatch);
         prop_y += row_step;
 
         /* Row 2: Thread thickness, Hoop preset, Rotate hoop. */
@@ -3403,6 +3408,42 @@ static void render_draw_x_cursor_preview(
         return;
     }
 
+    if (state->grid.use_sampled_template && state->grid.sampled.valid) {
+        const SampledCellTemplate *sampled = &state->grid.sampled;
+        uint32_t preview_core = cross_color;
+        uint32_t preview_outline = cross_color;
+        int32_t preview_stroke = 1;
+        if (state->view_mode == VIEW_MODE_THREAD) {
+            draw_blended_rectangle(canvas, left_edge, top_edge, right_edge - left_edge + 1, bottom_edge - top_edge + 1, preview_rgb.red, preview_rgb.green, preview_rgb.blue, 55U);
+            compute_thread_colors(preview_rgb, false, &preview_core, &preview_outline);
+            preview_stroke = compute_thread_stroke_px(state->thread_thickness_index, state->camera.pixels_per_unit);
+        } else {
+            draw_blended_rectangle(canvas, left_edge, top_edge, right_edge - left_edge + 1, bottom_edge - top_edge + 1, preview_rgb.red, preview_rgb.green, preview_rgb.blue, 70U);
+        }
+        for (size_t visit_idx = 0U; visit_idx < (size_t)sampled->visit_count; visit_idx += 1U) {
+            const SampledCellVisit visit = sampled->visits[visit_idx];
+            if (visit.point_count < 2U ||
+                (size_t)visit.point_offset + (size_t)visit.point_count > (size_t)sampled->total_point_count) {
+                continue;
+            }
+            for (size_t local_idx = 0U; local_idx + 1U < (size_t)visit.point_count; local_idx += 1U) {
+                const SampledRelPoint p0 = sampled->points[(size_t)visit.point_offset + local_idx];
+                const SampledRelPoint p1 = sampled->points[(size_t)visit.point_offset + local_idx + 1U];
+                const int32_t sx0 = viewport_world_to_screen_x(viewport, state->camera, cell_min_x + (int32_t)p0.rel_x);
+                const int32_t sy0 = viewport_world_to_screen_y(viewport, state->camera, cell_min_y + (int32_t)p0.rel_y);
+                const int32_t sx1 = viewport_world_to_screen_x(viewport, state->camera, cell_min_x + (int32_t)p1.rel_x);
+                const int32_t sy1 = viewport_world_to_screen_y(viewport, state->camera, cell_min_y + (int32_t)p1.rel_y);
+                if (state->view_mode == VIEW_MODE_THREAD && preview_stroke >= 3) {
+                    draw_thread_capsule_clipped(canvas, sx0, sy0, sx1, sy1, preview_stroke, preview_core, preview_outline);
+                } else {
+                    draw_thick_line_clipped(canvas, sx0, sy0, sx1, sy1, preview_core);
+                }
+            }
+        }
+        draw_rectangle_outline(canvas, left_edge, top_edge, right_edge - left_edge + 1, bottom_edge - top_edge + 1, cross_color, 0);
+        return;
+    }
+
     int32_t bottom_x0 = left_edge;
     int32_t bottom_y0 = bottom_edge;
     int32_t bottom_x1 = right_edge;
@@ -3613,6 +3654,10 @@ static uint64_t compute_ui_chrome_signature(
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->grid.cross_passes);
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->grid.top_diagonal);
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->grid.cross_style);
+    hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->grid.route_mode);
+    hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->grid.use_sampled_template);
+    hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->grid.sampled.total_point_count);
+    hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->grid.sampled.visit_count);
     hash_value = fnv1a_mix_u64(hash_value, bits_sim);
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->active_color_block_index);
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->color_scroll_offset);
@@ -3643,6 +3688,66 @@ static uint64_t compute_ui_chrome_signature(
         hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->mouse_screen_y);
     } else {
         hash_value = fnv1a_mix_u64(hash_value, 0ULL);
+    }
+    return hash_value;
+}
+
+static uint64_t compute_overlay_signature(
+    const EditorState *state,
+    bool mouse_in_viewport,
+    bool any_modal_open,
+    bool show_start_screen
+) {
+    uint64_t hash_value = 14695981039346656037ULL;
+    hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->active_tool);
+    hash_value = fnv1a_mix_u64(hash_value, (uint64_t)mouse_in_viewport);
+    hash_value = fnv1a_mix_u64(hash_value, (uint64_t)any_modal_open);
+    hash_value = fnv1a_mix_u64(hash_value, (uint64_t)show_start_screen);
+    hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->is_dragging_selection);
+    if (state->is_dragging_selection) {
+        hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->drag_offset_x);
+        hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->drag_offset_y);
+        hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->drag_free_mode);
+        hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->drag_span_count);
+        hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->drag_segment_count);
+    }
+    hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->has_floating_fragment);
+    if (state->has_floating_fragment) {
+        hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->floating_offset_x);
+        hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->floating_offset_y);
+        hash_value = fnv1a_mix_u64(hash_value, state->floating_fragment.geometry_revision);
+    }
+    hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->has_box_selection);
+    if (state->has_box_selection) {
+        hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->box_start_x);
+        hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->box_start_y);
+        hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->box_end_x);
+        hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->box_end_y);
+        hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->split_coordinate);
+    }
+    if (state->active_tool == TOOL_SELECT_ELEMENT) {
+        hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->hover_component_id);
+        hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->spatial_index.valid);
+        hash_value = fnv1a_mix_u64(hash_value, state->spatial_index.built_revision);
+    } else if (state->active_tool == TOOL_SELECT_CROSS) {
+        hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->has_hover_cross_box);
+        if (state->has_hover_cross_box) {
+            hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->hover_cross_box.minimum_x);
+            hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->hover_cross_box.minimum_y);
+            hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->hover_cross_box.maximum_x);
+            hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->hover_cross_box.maximum_y);
+        }
+    } else if (state->active_tool == TOOL_DRAW_CROSS && mouse_in_viewport) {
+        hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->mouse_screen_x);
+        hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->mouse_screen_y);
+        hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->active_color_block_index);
+        hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->grid.cross_pitch_units);
+        hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->grid.grid_origin_x);
+        hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->grid.grid_origin_y);
+        hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->grid.top_diagonal);
+        hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->grid.use_sampled_template);
+        hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->grid.sampled.total_point_count);
+        hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->grid.sampled.visit_count);
     }
     return hash_value;
 }
@@ -3695,7 +3800,11 @@ void render_editor_frame(PixelCanvas *canvas, EditorState *state) {
         .width = layout.viewport.width,
         .height = layout.viewport.height
     };
-    const DesignStats total_stats = compute_design_stats(&state->design);
+    if (!state->design.stats_valid) {
+        state->design.cached_stats = compute_design_stats(&state->design);
+        state->design.stats_valid = true;
+    }
+    const DesignStats total_stats = state->design.cached_stats;
     size_t max_visible_stitches = SIZE_MAX;
     if (state->simulator_percent < 99.95) {
         max_visible_stitches = (size_t)llround((double)total_stats.stitch_count * (state->simulator_percent / 100.0));
@@ -3707,6 +3816,10 @@ void render_editor_frame(PixelCanvas *canvas, EditorState *state) {
         state->palette_target != PALETTE_TARGET_NONE;
     const bool show_start_screen = should_show_start_screen(state);
     const bool mouse_in_viewport = rect_contains_point(layout.viewport, state->mouse_screen_x, state->mouse_screen_y);
+    const uint64_t overlay_signature =
+        compute_overlay_signature(state, mouse_in_viewport, any_modal_open, show_start_screen);
+    bool overlay_unchanged = false;
+    bool cache_ready = false;
 
     StitchLayerCache *cache = &state->stitch_cache;
     const bool target_changed =
@@ -3784,19 +3897,25 @@ void render_editor_frame(PixelCanvas *canvas, EditorState *state) {
         const uint64_t effective_design_rev = state->design_revision ^ (state->design.geometry_revision << 1U);
         const uint64_t effective_mask_rev = state->mask_revision;
         bool cache_rebuilt = false;
+        cache_ready = ensure_stitch_layer_cache(
+            cache,
+            &state->design,
+            &main_params,
+            effective_design_rev,
+            view_signature,
+            effective_mask_rev,
+            state->show_grid,
+            state->hoop_preset_index,
+            state->hoop_rotated,
+            &cache_rebuilt
+        );
 
-        if (ensure_stitch_layer_cache(
-                cache,
-                &state->design,
-                &main_params,
-                effective_design_rev,
-                view_signature,
-                effective_mask_rev,
-                state->show_grid,
-                state->hoop_preset_index,
-                state->hoop_rotated,
-                &cache_rebuilt
-            )) {
+        if (cache_ready) {
+            overlay_unchanged =
+                !cache_rebuilt &&
+                !need_full_viewport_blit &&
+                cache->has_last_overlay_signature &&
+                cache->last_overlay_signature == overlay_signature;
             if (cache_rebuilt || need_full_viewport_blit) {
                 need_full_viewport_blit = true;
                 blit_stitch_layer_cache(canvas, cache, viewport);
@@ -3811,7 +3930,7 @@ void render_editor_frame(PixelCanvas *canvas, EditorState *state) {
                     viewport.left + viewport.width,
                     viewport.top + viewport.height
                 );
-            } else if (cache->has_prev_overlay) {
+            } else if (!overlay_unchanged && cache->has_prev_overlay) {
                 blit_stitch_layer_cache_rect(
                     canvas,
                     cache,
@@ -3850,7 +3969,8 @@ void render_editor_frame(PixelCanvas *canvas, EditorState *state) {
             }
         }
 
-        if (!state->is_dragging_selection &&
+        if (!overlay_unchanged &&
+            !state->is_dragging_selection &&
             state->active_tool == TOOL_SELECT_ELEMENT &&
             state->hover_component_id < state->spatial_index.component_count &&
             state->spatial_index.valid &&
@@ -3879,7 +3999,8 @@ void render_editor_frame(PixelCanvas *canvas, EditorState *state) {
             }
         }
 
-        if (state->is_dragging_selection && state->drag_span_count > 0U && state->drag_spans != nullptr) {
+        if (!overlay_unchanged &&
+            state->is_dragging_selection && state->drag_span_count > 0U && state->drag_spans != nullptr) {
             DesignRenderParams drag_params = main_params;
             drag_params.dim_selection = false;
             drag_params.selection_mask = nullptr;
@@ -4016,7 +4137,7 @@ void render_editor_frame(PixelCanvas *canvas, EditorState *state) {
         }
     }
 
-    if (state->has_floating_fragment) {
+    if (!overlay_unchanged && state->has_floating_fragment) {
         const DesignRenderParams fragment_params = {
             .viewport = viewport,
             .camera = state->camera,
@@ -4058,7 +4179,7 @@ void render_editor_frame(PixelCanvas *canvas, EditorState *state) {
         }
     }
 
-    if (!any_modal_open && !state->has_floating_fragment && mouse_in_viewport) {
+    if (!overlay_unchanged && !any_modal_open && !state->has_floating_fragment && mouse_in_viewport) {
         if (state->active_tool == TOOL_SELECT_CROSS && state->has_hover_cross_box) {
             const int32_t left_edge = viewport_world_to_screen_x(viewport, state->camera, state->hover_cross_box.minimum_x);
             const int32_t right_edge = viewport_world_to_screen_x(viewport, state->camera, state->hover_cross_box.maximum_x);
@@ -4095,7 +4216,7 @@ void render_editor_frame(PixelCanvas *canvas, EditorState *state) {
         }
     }
 
-    if (state->has_box_selection) {
+    if (!overlay_unchanged && state->has_box_selection) {
         render_box_selection_overlay(canvas, state, viewport);
         union_overlay_rect(
             &has_curr_overlay,
@@ -4151,11 +4272,19 @@ void render_editor_frame(PixelCanvas *canvas, EditorState *state) {
     cache->last_ui_signature = ui_signature;
     cache->last_modal_was_open = any_modal_open;
     cache->last_had_start_screen = show_start_screen;
-    cache->has_prev_overlay = has_curr_overlay;
-    cache->prev_overlay_min_x = curr_min_x;
-    cache->prev_overlay_min_y = curr_min_y;
-    cache->prev_overlay_max_x = curr_max_x;
-    cache->prev_overlay_max_y = curr_max_y;
+    if (!overlay_unchanged) {
+        cache->has_prev_overlay = has_curr_overlay;
+        cache->prev_overlay_min_x = curr_min_x;
+        cache->prev_overlay_min_y = curr_min_y;
+        cache->prev_overlay_max_x = curr_max_x;
+        cache->prev_overlay_max_y = curr_max_y;
+    }
+    if (!show_start_screen && cache_ready) {
+        cache->last_overlay_signature = overlay_signature;
+        cache->has_last_overlay_signature = true;
+    } else {
+        cache->has_last_overlay_signature = false;
+    }
     cache->has_dirty_rect = has_dirty;
     cache->dirty_min_x = dirty_min_x;
     cache->dirty_min_y = dirty_min_y;
@@ -4204,6 +4333,8 @@ void init_default_editor_state(EditorState *state) {
     state->grid.raw_detected_passes = 3;
     state->grid.top_diagonal = CROSS_TOP_BACKSLASH;
     state->grid.cross_style = CROSS_STYLE_EDGE;
+    state->grid.route_mode = CROSS_ROUTE_DANISH;
+    state->grid.use_sampled_template = false;
 
     state->strip_pattern.width = 5;
     state->strip_pattern.height = 5;
@@ -4213,6 +4344,7 @@ void init_default_editor_state(EditorState *state) {
     state->strip_pattern.passes = 3;
     state->strip_pattern.top_diagonal = CROSS_TOP_BACKSLASH;
     state->strip_pattern.cross_style = CROSS_STYLE_EDGE;
+    state->strip_pattern.route_mode = CROSS_ROUTE_DANISH;
     state->strip_active_color = 10U;
 
     state->active_tool = TOOL_SELECT_ELEMENT;

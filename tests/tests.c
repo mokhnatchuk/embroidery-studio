@@ -3910,6 +3910,819 @@ cleanup:
     return passed;
 }
 
+static bool verify_zigzag_chain_geometry(
+    const StitchDesign *design,
+    CrossGridInfo profile,
+    size_t expected_cells,
+    bool expect_horizontal_edges_only,
+    bool expect_vertical_edges_only,
+    size_t *diagonal_count_out,
+    size_t *edge_count_out
+) {
+    if (design == nullptr || design->chain_count != 1U) {
+        return false;
+    }
+    if (!verify_scaled_chain_stitch_safety(design, true)) {
+        return false;
+    }
+
+    const StitchChain chain = design->chains[0];
+    if (chain.point_count < 8U || !chain.start_was_cut || !chain.end_was_cut) {
+        return false;
+    }
+    const StitchPoint *pts = &design->points[chain.point_offset];
+    const size_t body_start = 3U;
+    const size_t body_end = chain.point_count - 3U;
+    const int32_t pitch = profile.cross_pitch_units;
+
+    size_t slash_count = 0U;
+    size_t backslash_count = 0U;
+    size_t edge_count = 0U;
+
+    for (size_t idx = body_start; idx + 1U < body_end; idx += 1U) {
+        const int32_t dx = pts[idx + 1U].position_x - pts[idx].position_x;
+        const int32_t dy = pts[idx + 1U].position_y - pts[idx].position_y;
+        int32_t abs_x = dx;
+        if (abs_x < 0) {
+            abs_x = -abs_x;
+        }
+        int32_t abs_y = dy;
+        if (abs_y < 0) {
+            abs_y = -abs_y;
+        }
+
+        if (abs_x == pitch && abs_y == pitch) {
+            if ((dx > 0 && dy > 0) || (dx < 0 && dy < 0)) {
+                backslash_count += 1U;
+            } else {
+                slash_count += 1U;
+            }
+        } else if ((abs_x == 0 && abs_y == pitch) || (abs_y == 0 && abs_x == pitch)) {
+            edge_count += 1U;
+            if (expect_vertical_edges_only && abs_x != 0) {
+                return false;
+            }
+            if (expect_horizontal_edges_only && abs_y != 0) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+
+    const size_t expected_per_slope = expected_cells * (size_t)profile.cross_passes;
+    if (slash_count != expected_per_slope || backslash_count != expected_per_slope) {
+        return false;
+    }
+
+    if (diagonal_count_out != nullptr) {
+        *diagonal_count_out = slash_count + backslash_count;
+    }
+    if (edge_count_out != nullptr) {
+        *edge_count_out = edge_count;
+    }
+    return true;
+}
+
+static bool test_zigzag_routing_and_sampled_pick(void) {
+    bool passed = false;
+    const char *zig_jef_path = "/tmp/embroidery_test_zigzag.jef";
+    const char *zig_pes_path = "/tmp/embroidery_test_zigzag.pes";
+    const char *samp2_jef_path = "/tmp/embroidery_test_sampled_2visit.jef";
+    const char *samp2_pes_path = "/tmp/embroidery_test_sampled_2visit.pes";
+
+    StitchDesign danish_1x10 = {};
+    StitchDesign zigzag_1x10 = {};
+    StitchDesign zig_h8 = {};
+    StitchDesign zig_v8 = {};
+    StitchDesign zig_lay = {};
+    StitchDesign zig_rect = {};
+    StitchDesign zig_strip = {};
+    StitchDesign english_row = {};
+    StitchDesign opt_source = {};
+    StitchDesign opt_danish = {};
+    StitchDesign opt_zigzag = {};
+    StitchDesign reloaded_jef = {};
+    StitchDesign reloaded_pes = {};
+    StitchDesign motif_src = {};
+    StitchDesign motif_drawn = {};
+    StitchDesign mini_src = {};
+    StitchDesign mini_drawn = {};
+    StitchDesign visit2_src = {};
+    StitchDesign visit2_drawn = {};
+    StitchDesign visit2_reloaded_jef = {};
+    StitchDesign visit2_reloaded_pes = {};
+    StitchDesign satin_wide = {};
+    StitchDesign satin_narrow = {};
+    StitchDesign stray_stitch = {};
+    EditorState ui_state = {};
+    PixelCanvas ui_canvas = {};
+    UiFont fallback_font = {};
+    DesignSpatialIndex spatial = {};
+    ScratchArena scratch = {};
+    uint8_t *raw_jef = nullptr;
+    size_t raw_jef_size = 0U;
+    uint8_t *raw_pes = nullptr;
+    size_t raw_pes_size = 0U;
+    uint8_t *raw_s2_jef = nullptr;
+    size_t raw_s2_jef_size = 0U;
+    uint8_t *raw_s2_pes = nullptr;
+    size_t raw_s2_pes_size = 0U;
+
+    spatial_index_init(&spatial);
+    scratch_arena_init(&scratch);
+    init_default_editor_state(&ui_state);
+
+    /* 1. Exact 1x10 (3x) stitch-count comparison: Danish Row (121) vs Zigzag (67). */
+    size_t blk = 0U;
+    if (!design_append_block(&danish_1x10, janome_palette[10], 10U, true, &blk) ||
+        !design_append_block(&zigzag_1x10, janome_palette[10], 10U, true, &blk)) {
+        goto cleanup;
+    }
+    const CrossGridInfo row_1x10_prof = {
+        .cross_pitch_units = 18,
+        .grid_origin_x = 0,
+        .grid_origin_y = 0,
+        .cross_passes = 3,
+        .top_diagonal = CROSS_TOP_BACKSLASH,
+        .cross_style = CROSS_STYLE_EDGE,
+        .route_mode = CROSS_ROUTE_DANISH
+    };
+    const CrossGridInfo zig_1x10_prof = {
+        .cross_pitch_units = 18,
+        .grid_origin_x = 0,
+        .grid_origin_y = 0,
+        .cross_passes = 3,
+        .top_diagonal = CROSS_TOP_BACKSLASH,
+        .cross_style = CROSS_STYLE_EDGE,
+        .route_mode = CROSS_ROUTE_ZIGZAG
+    };
+    for (int32_t col = 0; col < 10; col += 1) {
+        if (!draw_single_cross_into_design(&danish_1x10, row_1x10_prof, col, 0, blk) ||
+            !draw_single_cross_into_design(&zigzag_1x10, zig_1x10_prof, col, 0, blk)) {
+            goto cleanup;
+        }
+    }
+    const DesignStats danish_1x10_stats = compute_design_stats(&danish_1x10);
+    const DesignStats zigzag_1x10_stats = compute_design_stats(&zigzag_1x10);
+    size_t zig_1x10_diags = 0U;
+    size_t zig_1x10_edges = 0U;
+    if (!assert_condition(
+            danish_1x10_stats.stitch_count == 121U &&
+            zigzag_1x10_stats.stitch_count == 67U &&
+            zigzag_1x10_stats.jump_count == 0U &&
+            zigzag_1x10_stats.lock_count == 2U &&
+            verify_zigzag_chain_geometry(&zigzag_1x10, zig_1x10_prof, 10U, false, true, &zig_1x10_diags, &zig_1x10_edges) &&
+            zig_1x10_diags == 60U &&
+            zig_1x10_edges == 1U,
+            "1x10 (3x): Row Danish=121 stitches vs Zigzag=67 stitches (0 intra-row edges, 1 turnaround, 0 jumps)"
+        )) {
+        goto cleanup;
+    }
+
+    /* 2. Zigzag 1x8 horizontal and 8x1 vertical across 1x, 2x, 4x, 6x + Layered mode. */
+    static const int32_t pass_cases[4] = {1, 2, 4, 6};
+    for (size_t pass_idx = 0U; pass_idx < 4U; pass_idx += 1U) {
+        free_stitch_design(&zig_h8);
+        free_stitch_design(&zig_v8);
+        if (!design_append_block(&zig_h8, janome_palette[10], 10U, true, &blk) ||
+            !design_append_block(&zig_v8, janome_palette[12], 12U, true, &blk)) {
+            goto cleanup;
+        }
+        const CrossGridInfo prof = {
+            .cross_pitch_units = 18,
+            .grid_origin_x = 0,
+            .grid_origin_y = 0,
+            .cross_passes = pass_cases[pass_idx],
+            .top_diagonal = CROSS_TOP_BACKSLASH,
+            .cross_style = CROSS_STYLE_EDGE,
+            .route_mode = CROSS_ROUTE_ZIGZAG
+        };
+        for (int32_t i = 0; i < 8; i += 1) {
+            if (!draw_single_cross_into_design(&zig_h8, prof, i, 0, blk) ||
+                !draw_single_cross_into_design(&zig_v8, prof, 0, i, blk)) {
+                goto cleanup;
+            }
+        }
+        size_t h_diags = 0U;
+        size_t h_edges = 0U;
+        size_t v_diags = 0U;
+        size_t v_edges = 0U;
+        if (!assert_condition(
+                verify_zigzag_chain_geometry(&zig_h8, prof, 8U, false, true, &h_diags, &h_edges) &&
+                h_edges == 1U &&
+                verify_zigzag_chain_geometry(&zig_v8, prof, 8U, true, false, &v_diags, &v_edges) &&
+                v_edges == 1U,
+                "Zigzag 1x8 and 8x1 across 1x/2x/4x/6x produce 0 intra-run edges and 1 turnaround edge"
+            )) {
+            goto cleanup;
+        }
+    }
+
+    if (!design_append_block(&zig_lay, janome_palette[10], 10U, true, &blk)) {
+        goto cleanup;
+    }
+    const CrossGridInfo zig_lay_prof = {
+        .cross_pitch_units = 18,
+        .grid_origin_x = 0,
+        .grid_origin_y = 0,
+        .cross_passes = 3,
+        .top_diagonal = CROSS_TOP_SLASH,
+        .cross_style = CROSS_STYLE_LAYERED,
+        .route_mode = CROSS_ROUTE_ZIGZAG
+    };
+    for (int32_t col = 0; col < 6; col += 1) {
+        if (!draw_single_cross_into_design(&zig_lay, zig_lay_prof, col, 0, blk)) {
+            goto cleanup;
+        }
+    }
+    size_t lay_diags = 0U;
+    size_t lay_edges = 0U;
+    if (!assert_condition(
+            verify_zigzag_chain_geometry(&zig_lay, zig_lay_prof, 6U, false, true, &lay_diags, &lay_edges) &&
+            lay_edges == 5U &&
+            lay_diags == 36U,
+            "Zigzag Layered 3x emits 3 full interleaved wave pairs (5 vertical turnarounds, 0 intra-row edges)"
+        )) {
+        goto cleanup;
+    }
+
+    /* 3. Zigzag 5x4 rectangle via Draw X and Strip: 0 intra-row edges and 0 inter-row travel edges. */
+    if (!design_append_block(&zig_rect, janome_palette[10], 10U, true, &blk)) {
+        goto cleanup;
+    }
+    const CrossGridInfo zig_rect_prof = {
+        .cross_pitch_units = 18,
+        .grid_origin_x = 0,
+        .grid_origin_y = 0,
+        .cross_passes = 3,
+        .top_diagonal = CROSS_TOP_BACKSLASH,
+        .cross_style = CROSS_STYLE_EDGE,
+        .route_mode = CROSS_ROUTE_ZIGZAG
+    };
+    for (int32_t row = 0; row < 4; row += 1) {
+        for (int32_t col = 0; col < 5; col += 1) {
+            if (!draw_single_cross_into_design(&zig_rect, zig_rect_prof, col, row, blk)) {
+                goto cleanup;
+            }
+        }
+    }
+    size_t rect_diags = 0U;
+    size_t rect_edges = 0U;
+    if (!assert_condition(
+            verify_zigzag_chain_geometry(&zig_rect, zig_rect_prof, 20U, false, true, &rect_diags, &rect_edges) &&
+            rect_edges == 4U &&
+            compute_design_stats(&zig_rect).jump_count == 0U &&
+            compute_design_stats(&zig_rect).lock_count == 2U,
+            "5x4 Zigzag Draw X emits 4 vertical turnarounds and 0 horizontal/inter-row travel edges"
+        )) {
+        goto cleanup;
+    }
+
+    StripPattern zig_pat = {};
+    zig_pat.width = 5;
+    zig_pat.height = 4;
+    zig_pat.repeat_x = 1;
+    zig_pat.repeat_y = 1;
+    zig_pat.pitch_units = 18;
+    zig_pat.passes = 3;
+    zig_pat.top_diagonal = CROSS_TOP_BACKSLASH;
+    zig_pat.cross_style = CROSS_STYLE_EDGE;
+    zig_pat.route_mode = CROSS_ROUTE_ZIGZAG;
+    for (int32_t row = 0; row < 4; row += 1) {
+        for (int32_t col = 0; col < 5; col += 1) {
+            zig_pat.cells[row * STRIP_MAX_GRID_DIM + col] = 10U;
+        }
+    }
+    size_t strip_diags = 0U;
+    size_t strip_edges = 0U;
+    if (!assert_condition(
+            build_strip_design(&zig_pat, &zig_strip) &&
+            verify_zigzag_chain_geometry(&zig_strip, zig_rect_prof, 20U, false, true, &strip_diags, &strip_edges) &&
+            strip_edges == 4U &&
+            compute_design_stats(&zig_strip).jump_count == 0U,
+            "Strip builder with CROSS_ROUTE_ZIGZAG produces identical zero-edge 5x4 Zigzag routing"
+        )) {
+        goto cleanup;
+    }
+
+    /* 4. Zigzag Optimize Route collapses fragmented crosses cleanly and uses fewer stitches than Row Danish. */
+    size_t opt_cross_blk = 0U;
+    size_t opt_outline_blk = 0U;
+    if (!design_append_block(&opt_source, janome_palette[10], 10U, true, &opt_cross_blk) ||
+        !design_append_block(&opt_source, janome_palette[1], 1U, true, &opt_outline_blk)) {
+        goto cleanup;
+    }
+    for (int32_t row = 0; row < 3; row += 1) {
+        for (int32_t col = 0; col < 4; col += 1) {
+            const int32_t x0 = col * 18;
+            const int32_t y0 = row * 18;
+            const StitchPoint old_cross[7] = {
+                {x0, y0 + 18}, {x0 + 18, y0}, {x0, y0 + 18}, {x0 + 18, y0},
+                {x0, y0}, {x0 + 18, y0 + 18}, {x0, y0}
+            };
+            if (!append_locked_subchain(&opt_source, old_cross, 0U, 7U, opt_cross_blk, true, true)) {
+                goto cleanup;
+            }
+        }
+    }
+    const StitchPoint backstitch_box[5] = {{0, 0}, {72, 0}, {72, 54}, {0, 54}, {0, 0}};
+    if (!append_locked_subchain(&opt_source, backstitch_box, 0U, 5U, opt_outline_blk, false, false)) {
+        goto cleanup;
+    }
+    recompute_design_bounds(&opt_source);
+
+    RouteOptimizeReport opt_row_rep = {};
+    RouteOptimizeReport opt_zig_rep = {};
+    if (!assert_condition(
+            optimize_masked_cross_routing(&opt_source, row_1x10_prof, nullptr, 0U, &opt_danish, &opt_row_rep) &&
+            optimize_masked_cross_routing(&opt_source, zig_1x10_prof, nullptr, 0U, &opt_zigzag, &opt_zig_rep) &&
+            opt_zig_rep.chains_after == 2U &&
+            opt_zig_rep.jumps_after == 0U &&
+            opt_zig_rep.preserved_non_cross_chains == 1U &&
+            opt_zig_rep.stitches_after < opt_row_rep.stitches_after &&
+            verify_scaled_chain_stitch_safety(&opt_zigzag, true),
+            "Optimize Route in Zigzag mode collapses crosses into 1 Zigzag chain with fewer stitches than Row"
+        )) {
+        goto cleanup;
+    }
+
+    /* 5. Zigzag JEF/PES export (0 jumps/trims) and auto-detection vs Danish Row & per-cell English Edge. */
+    if (!assert_condition(
+            write_jef_file(&zig_rect, zig_jef_path) &&
+            read_binary_file(zig_jef_path, &raw_jef, &raw_jef_size) &&
+            write_pes_file(&zig_rect, zig_pes_path) &&
+            read_binary_file(zig_pes_path, &raw_pes, &raw_pes_size),
+            "export 5x4 Zigzag to .jef and .pes"
+        )) {
+        goto cleanup;
+    }
+    size_t zig_jef_jumps = 999U;
+    size_t zig_pes_trims = 999U;
+    if (!assert_condition(
+            count_jef_interior_jumps(raw_jef, raw_jef_size, &zig_jef_jumps) &&
+            zig_jef_jumps == 0U &&
+            count_pec_trims(raw_pes, raw_pes_size, &zig_pes_trims) &&
+            zig_pes_trims == 0U &&
+            load_embroidery_file(zig_jef_path, &reloaded_jef) &&
+            load_embroidery_file(zig_pes_path, &reloaded_pes) &&
+            reloaded_jef.chain_count == 1U &&
+            reloaded_pes.chain_count == 1U,
+            "Zigzag .jef/.pes exports have 0 interior jumps/trims and reload cleanly"
+        )) {
+        goto cleanup;
+    }
+
+    if (!design_append_block(&english_row, janome_palette[10], 10U, true, &blk)) {
+        goto cleanup;
+    }
+    const size_t eng_off = english_row.point_count;
+    for (int32_t col = 0; col < 5; col += 1) {
+        const int32_t x0 = col * 18;
+        if (!design_append_point(&english_row, x0, 18) ||
+            !design_append_point(&english_row, x0 + 18, 0) ||
+            !design_append_point(&english_row, x0, 0) ||
+            !design_append_point(&english_row, x0 + 18, 18)) {
+            goto cleanup;
+        }
+    }
+    if (!design_append_chain(&english_row, eng_off, english_row.point_count - eng_off, blk, false, false)) {
+        goto cleanup;
+    }
+    recompute_design_bounds(&english_row);
+
+    const CrossGridInfo det_zig_jef = detect_cross_stitch_grid(&reloaded_jef);
+    const CrossGridInfo det_zig_pes = detect_cross_stitch_grid(&reloaded_pes);
+    const CrossGridInfo det_danish = detect_cross_stitch_grid(&danish_1x10);
+    const CrossGridInfo det_english = detect_cross_stitch_grid(&english_row);
+    if (!assert_condition(
+            det_zig_jef.route_mode == CROSS_ROUTE_ZIGZAG &&
+            det_zig_pes.route_mode == CROSS_ROUTE_ZIGZAG &&
+            det_danish.route_mode == CROSS_ROUTE_DANISH &&
+            det_english.route_mode == CROSS_ROUTE_DANISH,
+            "auto-detect identifies Zigzag vs Row Danish (no false positive on English Edge rows)"
+        )) {
+        goto cleanup;
+    }
+
+    /* 6. Pick + Draw X Sampled non-standard single-visit motif (cross + extra vertical center stitch). */
+    if (!design_append_block(&motif_src, janome_palette[10], 10U, true, &blk)) {
+        goto cleanup;
+    }
+    const StitchPoint motif_pts[6] = {
+        {0, 24}, {24, 0}, {0, 0}, {24, 24}, {12, 24}, {12, 0}
+    };
+    if (!append_locked_subchain(&motif_src, motif_pts, 0U, 6U, blk, true, true)) {
+        goto cleanup;
+    }
+    recompute_design_bounds(&motif_src);
+    CrossGridInfo motif_grid = detect_cross_stitch_grid(&motif_src);
+    motif_grid.cross_pitch_units = 24;
+    if (!spatial_index_build(&spatial, &motif_src, 24, &scratch)) {
+        goto cleanup;
+    }
+
+    CrossGridInfo picked_motif = {};
+    size_t picked_motif_blk = SIZE_MAX;
+    bool matched_motif = false;
+    if (!assert_condition(
+            detect_cross_profile_at_point(&motif_src, &spatial, 12, 12, motif_grid, &picked_motif, &picked_motif_blk, &matched_motif) &&
+            matched_motif &&
+            picked_motif.use_sampled_template &&
+            picked_motif.sampled.valid &&
+            picked_motif.sampled.visit_count == 1U &&
+            picked_motif.sampled.total_point_count == 6U,
+            "Pick extracts exact 1-visit Sampled template (6 pts) for cross + extra center bar"
+        )) {
+        goto cleanup;
+    }
+
+    if (!design_append_block(&motif_drawn, janome_palette[10], 10U, true, &blk)) {
+        goto cleanup;
+    }
+    for (int32_t col = 3; col <= 5; col += 1) {
+        if (!draw_single_cross_into_design(&motif_drawn, picked_motif, col, 0, blk)) {
+            goto cleanup;
+        }
+    }
+    size_t center_bar_matches = 0U;
+    if (motif_drawn.chain_count == 1U) {
+        const StitchChain mchain = motif_drawn.chains[0];
+        const StitchPoint *mpts = &motif_drawn.points[mchain.point_offset];
+        for (int32_t col = 3; col <= 5; col += 1) {
+            const int32_t cx = col * 24 + 12;
+            for (size_t i = 0U; i + 1U < mchain.point_count; i += 1U) {
+                if (mpts[i].position_x == cx && mpts[i].position_y == 24 &&
+                    mpts[i + 1U].position_x == cx && mpts[i + 1U].position_y == 0) {
+                    center_bar_matches += 1U;
+                    break;
+                }
+            }
+        }
+    }
+    if (!assert_condition(
+            motif_drawn.chain_count == 1U &&
+            center_bar_matches == 3U &&
+            compute_design_stats(&motif_drawn).jump_count == 0U &&
+            compute_design_stats(&motif_drawn).lock_count == 2U &&
+            verify_scaled_chain_stitch_safety(&motif_drawn, true),
+            "Sampled Draw X replays exact cross + extra center bar across 3 cells without synthetic overwrite"
+        )) {
+        goto cleanup;
+    }
+
+    /* 4 mini-crosses in one 2.4mm macro-cell: Pick captures macro-cell template and replays 16 mini-legs across 2 cells. */
+    if (!design_append_block(&mini_src, janome_palette[12], 12U, true, &blk)) {
+        goto cleanup;
+    }
+    const StitchPoint mini_cell_pts[13] = {
+        {0, 12}, {12, 0}, {0, 0}, {12, 12},
+        {24, 0}, {12, 0}, {24, 12},
+        {12, 24}, {24, 24}, {12, 12},
+        {0, 24}, {0, 12}, {12, 24}
+    };
+    if (!append_locked_subchain(&mini_src, mini_cell_pts, 0U, 13U, blk, true, true)) {
+        goto cleanup;
+    }
+    recompute_design_bounds(&mini_src);
+    if (!spatial_index_build(&spatial, &mini_src, 24, &scratch)) {
+        goto cleanup;
+    }
+    const CrossGridInfo macro_fallback = {
+        .cross_pitch_units = 24,
+        .grid_origin_x = 0,
+        .grid_origin_y = 0,
+        .cross_passes = 1
+    };
+    CrossGridInfo picked_mini = {};
+    size_t picked_mini_blk = SIZE_MAX;
+    bool matched_mini = false;
+    if (!assert_condition(
+            detect_cross_profile_at_point(&mini_src, &spatial, 6, 6, macro_fallback, &picked_mini, &picked_mini_blk, &matched_mini) &&
+            matched_mini &&
+            picked_mini.use_sampled_template &&
+            picked_mini.sampled.valid &&
+            picked_mini.sampled.cell_pitch_units == 24 &&
+            picked_mini.sampled.total_point_count >= 12U,
+            "Pick extracts 4-mini-cross macro-cell Sampled template at 2.4mm scale"
+        )) {
+        goto cleanup;
+    }
+    if (!design_append_block(&mini_drawn, janome_palette[12], 12U, true, &blk) ||
+        !draw_single_cross_into_design(&mini_drawn, picked_mini, 2, 0, blk) ||
+        !draw_single_cross_into_design(&mini_drawn, picked_mini, 3, 0, blk)) {
+        goto cleanup;
+    }
+    size_t mini_diag_count = 0U;
+    if (mini_drawn.chain_count == 1U) {
+        const StitchChain mc = mini_drawn.chains[0];
+        const StitchPoint *mp = &mini_drawn.points[mc.point_offset];
+        for (size_t i = 0U; i + 1U < mc.point_count; i += 1U) {
+            int32_t dx = mp[i + 1U].position_x - mp[i].position_x;
+            int32_t dy = mp[i + 1U].position_y - mp[i].position_y;
+            if (dx < 0) {
+                dx = -dx;
+            }
+            if (dy < 0) {
+                dy = -dy;
+            }
+            if (dx == 12 && dy == 12) {
+                mini_diag_count += 1U;
+            }
+        }
+    }
+    if (!assert_condition(
+            mini_drawn.chain_count == 1U &&
+            mini_diag_count == 16U &&
+            compute_design_stats(&mini_drawn).jump_count == 0U &&
+            verify_scaled_chain_stitch_safety(&mini_drawn, true),
+            "Sampled Draw X replays all 16 mini-cross legs across 2 adjacent macro-cells in 1 clean chain"
+        )) {
+        goto cleanup;
+    }
+
+    /* 7. Pick + Draw X 2-visit forward+return template (1x) and 4-visit (2x): all Visit 0/bottom forward then return, 0 JEF jumps / PEC trims. */
+    if (!design_append_block(&visit2_src, janome_palette[10], 10U, true, &blk)) {
+        goto cleanup;
+    }
+    const CrossGridInfo visit2_prof = {
+        .cross_pitch_units = 20,
+        .grid_origin_x = 0,
+        .grid_origin_y = 0,
+        .cross_passes = 1,
+        .top_diagonal = CROSS_TOP_BACKSLASH,
+        .cross_style = CROSS_STYLE_EDGE,
+        .route_mode = CROSS_ROUTE_DANISH
+    };
+    for (int32_t col = 0; col < 4; col += 1) {
+        if (!draw_single_cross_into_design(&visit2_src, visit2_prof, col, 0, blk)) {
+            goto cleanup;
+        }
+    }
+    const CrossGridInfo visit2_base = detect_cross_stitch_grid(&visit2_src);
+    if (!spatial_index_build(&spatial, &visit2_src, 20, &scratch)) {
+        goto cleanup;
+    }
+    CrossGridInfo picked_v2_interior = {};
+    CrossGridInfo picked_v2_end = {};
+    size_t v2_blk = SIZE_MAX;
+    bool v2_matched = false;
+    if (!assert_condition(
+            detect_cross_profile_at_point(&visit2_src, &spatial, 30, 10, visit2_base, &picked_v2_interior, &v2_blk, &v2_matched) &&
+            picked_v2_interior.use_sampled_template &&
+            picked_v2_interior.sampled.visit_count == 2U &&
+            detect_cross_profile_at_point(&visit2_src, &spatial, 70, 10, visit2_base, &picked_v2_end, &v2_blk, &v2_matched) &&
+            picked_v2_end.use_sampled_template &&
+            picked_v2_end.sampled.visit_count == 2U,
+            "Pick captures 2-visit forward+return Sampled template from both interior and turnaround end cells"
+        )) {
+        goto cleanup;
+    }
+
+    if (!design_append_block(&visit2_drawn, janome_palette[10], 10U, true, &blk)) {
+        goto cleanup;
+    }
+    for (int32_t col = 0; col < 4; col += 1) {
+        if (!draw_single_cross_into_design(&visit2_drawn, picked_v2_interior, col, 3, blk)) {
+            goto cleanup;
+        }
+    }
+    bool all_slash_before_backslash = false;
+    size_t v2_slash_count = 0U;
+    size_t v2_backslash_count = 0U;
+    if (visit2_drawn.chain_count == 1U) {
+        all_slash_before_backslash = true;
+        bool seen_backslash = false;
+        const StitchChain v2c = visit2_drawn.chains[0];
+        const StitchPoint *v2p = &visit2_drawn.points[v2c.point_offset];
+        for (size_t i = 3U; i + 4U < v2c.point_count; i += 1U) {
+            const int32_t dx = v2p[i + 1U].position_x - v2p[i].position_x;
+            const int32_t dy = v2p[i + 1U].position_y - v2p[i].position_y;
+            if ((dx == 20 && dy == -20) || (dx == -20 && dy == 20)) {
+                v2_slash_count += 1U;
+                if (seen_backslash) {
+                    all_slash_before_backslash = false;
+                }
+            } else if ((dx == 20 && dy == 20) || (dx == -20 && dy == -20)) {
+                seen_backslash = true;
+                v2_backslash_count += 1U;
+            }
+        }
+    }
+    if (!assert_condition(
+            visit2_drawn.chain_count == 1U &&
+            all_slash_before_backslash &&
+            v2_slash_count == 4U &&
+            v2_backslash_count == 4U &&
+            compute_design_stats(&visit2_drawn).jump_count == 0U &&
+            compute_design_stats(&visit2_drawn).lock_count == 2U &&
+            verify_scaled_chain_stitch_safety(&visit2_drawn, true),
+            "2-visit Sampled Draw X emits all 4 Visit 0 passes forward then all 4 Visit 1 passes back in 1 chain"
+        )) {
+        goto cleanup;
+    }
+
+    size_t s2_jef_jumps = 999U;
+    size_t s2_pes_trims = 999U;
+    if (!assert_condition(
+            write_jef_file(&visit2_drawn, samp2_jef_path) &&
+            read_binary_file(samp2_jef_path, &raw_s2_jef, &raw_s2_jef_size) &&
+            count_jef_interior_jumps(raw_s2_jef, raw_s2_jef_size, &s2_jef_jumps) &&
+            s2_jef_jumps == 0U &&
+            write_pes_file(&visit2_drawn, samp2_pes_path) &&
+            read_binary_file(samp2_pes_path, &raw_s2_pes, &raw_s2_pes_size) &&
+            count_pec_trims(raw_s2_pes, raw_s2_pes_size, &s2_pes_trims) &&
+            s2_pes_trims == 0U &&
+            load_embroidery_file(samp2_jef_path, &visit2_reloaded_jef) &&
+            visit2_reloaded_jef.chain_count == 1U &&
+            load_embroidery_file(samp2_pes_path, &visit2_reloaded_pes) &&
+            visit2_reloaded_pes.chain_count == 1U,
+            "2-visit Sampled .jef/.pes exports have 0 interior jumps, 0 PEC trims, and reload cleanly"
+        )) {
+        goto cleanup;
+    }
+
+    /* 8. Exit Sampled restores synthetic generator, and Pick on satin/stray stitches safely falls back. */
+    CrossGridInfo exited_grid = picked_motif;
+    exited_grid.use_sampled_template = false;
+    exited_grid.cross_passes = 2;
+    exited_grid.top_diagonal = CROSS_TOP_BACKSLASH;
+    exited_grid.cross_style = CROSS_STYLE_EDGE;
+    exited_grid.route_mode = CROSS_ROUTE_ZIGZAG;
+    if (!draw_single_cross_into_design(&motif_drawn, exited_grid, 0, 3, blk) ||
+        !draw_single_cross_into_design(&motif_drawn, exited_grid, 1, 3, blk)) {
+        goto cleanup;
+    }
+    if (!assert_condition(
+            motif_drawn.chain_count == 2U,
+            "clearing use_sampled_template cleanly switches Draw X back to synthetic Zigzag generator"
+        )) {
+        goto cleanup;
+    }
+
+    if (!design_append_block(&satin_wide, janome_palette[1], 1U, true, &blk) ||
+        !design_append_block(&satin_narrow, janome_palette[2], 2U, true, &blk) ||
+        !design_append_block(&stray_stitch, janome_palette[3], 3U, true, &blk)) {
+        goto cleanup;
+    }
+    const StitchPoint wide_satin_pts[8] = {
+        {0, 0}, {60, 4}, {0, 8}, {60, 12}, {0, 16}, {60, 20}, {0, 24}, {60, 28}
+    };
+    const StitchPoint narrow_satin_pts[8] = {
+        {2, 2}, {22, 2}, {2, 6}, {22, 6}, {2, 10}, {22, 10}, {2, 14}, {22, 14}
+    };
+    const StitchPoint stray_pts[2] = {{0, 0}, {24, 0}};
+    if (!append_locked_subchain(&satin_wide, wide_satin_pts, 0U, 8U, blk, true, true) ||
+        !append_locked_subchain(&satin_narrow, narrow_satin_pts, 0U, 8U, blk, true, true) ||
+        !append_locked_subchain(&stray_stitch, stray_pts, 0U, 2U, blk, false, false)) {
+        goto cleanup;
+    }
+    recompute_design_bounds(&satin_wide);
+    recompute_design_bounds(&satin_narrow);
+    recompute_design_bounds(&stray_stitch);
+
+    CrossGridInfo probe_prof = {};
+    size_t probe_blk = SIZE_MAX;
+    bool probe_matched = false;
+    const CrossGridInfo default_fallback = {
+        .cross_pitch_units = 24,
+        .cross_passes = 3,
+        .top_diagonal = CROSS_TOP_BACKSLASH,
+        .cross_style = CROSS_STYLE_EDGE,
+        .route_mode = CROSS_ROUTE_DANISH
+    };
+
+    if (!spatial_index_build(&spatial, &satin_wide, 24, &scratch)) {
+        goto cleanup;
+    }
+    if (!assert_condition(
+            detect_cross_profile_at_point(&satin_wide, &spatial, 30, 12, default_fallback, &probe_prof, &probe_blk, &probe_matched) &&
+            !probe_prof.use_sampled_template,
+            "Pick on wide satin column safely declines Sampled and stays in synthetic fallback"
+        )) {
+        goto cleanup;
+    }
+    if (!spatial_index_build(&spatial, &satin_narrow, 24, &scratch)) {
+        goto cleanup;
+    }
+    if (!assert_condition(
+            detect_cross_profile_at_point(&satin_narrow, &spatial, 12, 8, default_fallback, &probe_prof, &probe_blk, &probe_matched) &&
+            !probe_prof.use_sampled_template,
+            "Pick on narrow parallel satin column without crossing legs safely declines Sampled"
+        )) {
+        goto cleanup;
+    }
+    if (!spatial_index_build(&spatial, &stray_stitch, 24, &scratch)) {
+        goto cleanup;
+    }
+    if (!assert_condition(
+            detect_cross_profile_at_point(&stray_stitch, &spatial, 12, 0, default_fallback, &probe_prof, &probe_blk, &probe_matched) &&
+            !probe_prof.use_sampled_template,
+            "Pick on single stray stitch safely declines Sampled"
+        )) {
+        goto cleanup;
+    }
+
+    /* 9. UI layouts across 1920x1080, 1280x720, 960x1080, and HiDPI 2x (FreeType & 8x8 fallback) + Sampled preview render. */
+    if (!clone_stitch_design(&zig_rect, &ui_state.design)) {
+        goto cleanup;
+    }
+    ui_state.grid = picked_motif;
+    ui_state.grid.route_mode = CROSS_ROUTE_ZIGZAG;
+    ui_state.active_tool = TOOL_DRAW_CROSS;
+    ui_state.view_mode = VIEW_MODE_THREAD;
+    editor_mark_design_changed(&ui_state, false);
+
+    static const int32_t ui_widths[3] = {1920, 1280, 960};
+    static const int32_t ui_heights[3] = {1080, 720, 1080};
+    for (size_t mode_step = 0U; mode_step < 2U; mode_step += 1U) {
+        ui_state.grid.use_sampled_template = (mode_step == 0U);
+        for (size_t r = 0U; r < 3U; r += 1U) {
+            const EditorLayout lay = compute_editor_layout(&ui_state, ui_widths[r], ui_heights[r]);
+            if (!assert_condition(
+                    verify_button_group_bounds_and_disjoint(&ui_state.ui_font, lay.prop_buttons, lay.prop_button_count, lay.right_panel, "zigzag_sampled_right_panel"),
+                    "Right panel Row/Zig + Sampled/Edge controls fit with zero overflow across 1920x1080, 1280x720, 960x1080"
+                )) {
+                goto cleanup;
+            }
+        }
+        editor_set_ui_scale(&ui_state, 2.0);
+        const EditorLayout lay_2x = compute_editor_layout(&ui_state, 3840, 2160);
+        if (!assert_condition(
+                verify_button_group_bounds_and_disjoint(&ui_state.ui_font, lay_2x.prop_buttons, lay_2x.prop_button_count, lay_2x.right_panel, "zigzag_sampled_hidpi_2x"),
+                "Right panel Row/Zig + Sampled controls fit cleanly at HiDPI 2x"
+            )) {
+            goto cleanup;
+        }
+        editor_set_ui_scale(&ui_state, 1.0);
+    }
+
+    (void)init_ui_font_with_path(&fallback_font, "/nonexistent/embroidery_missing_font.ttf", UI_FONT_BASE_PIXEL_SIZE);
+    ui_state.grid.use_sampled_template = true;
+    const EditorLayout fallback_lay = compute_editor_layout(&ui_state, 1280, 720);
+    if (!assert_condition(
+            verify_button_group_bounds_and_disjoint(&fallback_font, fallback_lay.prop_buttons, fallback_lay.prop_button_count, fallback_lay.right_panel, "zigzag_sampled_8x8_fallback"),
+            "Right panel Sampled + Zig controls fit cleanly even in 8x8 fallback bitmap font"
+        )) {
+        goto cleanup;
+    }
+
+    if (!assert_condition(init_pixel_canvas(&ui_canvas, 1280, 720), "init Sampled preview render canvas")) {
+        goto cleanup;
+    }
+    fit_camera_to_design(&ui_state, ui_canvas.width, ui_canvas.height);
+    ui_state.mouse_screen_x = fallback_lay.viewport.x + fallback_lay.viewport.width / 2;
+    ui_state.mouse_screen_y = fallback_lay.viewport.y + fallback_lay.viewport.height / 2;
+    render_editor_frame(&ui_canvas, &ui_state);
+
+    printf(
+        "[PASS] Zigzag routing (1x10: Row %zu vs Zig %zu stitches) + Sampled Pick/Draw X (motif + 4-mini + 2-visit) + UI\n",
+        danish_1x10_stats.stitch_count,
+        zigzag_1x10_stats.stitch_count
+    );
+    passed = true;
+
+cleanup:
+    free(raw_s2_pes);
+    free(raw_s2_jef);
+    free(raw_pes);
+    free(raw_jef);
+    scratch_arena_free(&scratch);
+    spatial_index_free(&spatial);
+    free_ui_font(&fallback_font);
+    free_pixel_canvas(&ui_canvas);
+    free_editor_state(&ui_state);
+    free_stitch_design(&stray_stitch);
+    free_stitch_design(&satin_narrow);
+    free_stitch_design(&satin_wide);
+    free_stitch_design(&visit2_reloaded_pes);
+    free_stitch_design(&visit2_reloaded_jef);
+    free_stitch_design(&visit2_drawn);
+    free_stitch_design(&visit2_src);
+    free_stitch_design(&mini_drawn);
+    free_stitch_design(&mini_src);
+    free_stitch_design(&motif_drawn);
+    free_stitch_design(&motif_src);
+    free_stitch_design(&reloaded_pes);
+    free_stitch_design(&reloaded_jef);
+    free_stitch_design(&opt_zigzag);
+    free_stitch_design(&opt_danish);
+    free_stitch_design(&opt_source);
+    free_stitch_design(&english_row);
+    free_stitch_design(&zig_strip);
+    free_stitch_design(&zig_rect);
+    free_stitch_design(&zig_lay);
+    free_stitch_design(&zig_v8);
+    free_stitch_design(&zig_h8);
+    free_stitch_design(&zigzag_1x10);
+    free_stitch_design(&danish_1x10);
+    (void)remove(zig_jef_path);
+    (void)remove(zig_pes_path);
+    (void)remove(samp2_jef_path);
+    (void)remove(samp2_pes_path);
+    return passed;
+}
+
 int main(void) {
     if (!test_invalid_and_corrupt_inputs()) {
         return EXIT_FAILURE;
@@ -3951,6 +4764,9 @@ int main(void) {
         return EXIT_FAILURE;
     }
     if (!test_danish_cross_routing_and_optimize_action()) {
+        return EXIT_FAILURE;
+    }
+    if (!test_zigzag_routing_and_sampled_pick()) {
         return EXIT_FAILURE;
     }
     if (!test_optional_real_directory()) {

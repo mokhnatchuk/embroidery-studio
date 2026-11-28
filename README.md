@@ -11,7 +11,7 @@ Runs natively on Wayland and X11 with HiDPI scaling, a fast cached software fram
   - `.jef` (Janome): standard 79-color JEF thread palette, automatic jump routing, tie-off lock stitches on cut chain boundaries
   - `.pes` (Brother): `#PES0001` (`CEmbOne` + `CSewSeg`) with complete `PEC` stitch stream, jumps/trims, 64-color Brother thread palette mapping, and `48×38` 1-bit monochrome LCD preview thumbnails (composite + per-color)
   - Atomic file writes (`<target>.tmp.<pid>` + `fflush` + `fsync` + `rename` in the destination directory) for safe USB flash drive saving, plus a gentle status-bar note if a saved filename contains Cyrillic characters or spaces
-- **Automatic cross-stitch profile detection:** on load, detects cell pitch (`1.0–5.0 mm`), grid origin phase, actual thread thickness (`1x–8x` passes, tolerant to coordinate jitter and split half-diagonals), top diagonal direction (`\` vs `/`), and construction style (`Edge`, `Center`, `Layered`), with manual controls in the right panel and one-click copying via `Pick`
+- **Automatic cross-stitch profile & route detection:** on load, detects cell pitch (`1.0–5.0 mm`), grid origin phase, actual thread thickness (`1x–8x` passes, tolerant to coordinate jitter and split half-diagonals), top diagonal direction (`\` vs `/`), construction style (`Edge`, `Center`, `Layered`), and routing mode (`Row` Danish vs `Zig` zigzag `/\/\/\/`), with manual controls in the right panel and direct template cloning via `Pick` (`Sampled`)
 - **Three visual stitch modes:**
   - `Thread` (default): zoom-scaled rounded thread capsules with 1px shading (`0.35`, `0.45`, `0.60 mm`)
   - `Blocks`: deduplicated cross-stitch chart squares with 1px cell gaps and backstitch contour overlay
@@ -25,9 +25,9 @@ Runs natively on Wayland and X11 with HiDPI scaling, a fast cached software fram
 - **Cross-stitch editing tools:**
   - `Sel Elem`: connected-component or marquee-area selection, live mouse drag (grid-snapped by default, `Alt`/`Ctrl` for free `0.1 mm` shift, `Shift` for axis lock), arrow-key precision nudge, recolor, and locked delete
   - `Sel X`: single-cross click or rectangle area selection, live mouse drag of selected crosses, arrow-key nudge, and locked deletion
-  - `Draw X`: click-and-drag or click-by-click cross painting matched to the active cross profile (`1x–8x`, `Top:\`/`/`, `Edge`/`Center`/`Layered`); automatically merges adjacent same-color crosses into one continuous **Danish-method** chain (row/column sweeps of all bottom diagonals first, then top diagonals back, with orthogonal grid-edge steps only and outer tie-in/tie-off locks)
-  - `Strip`: built-in repeating border/strip pattern designer using optimal **Danish-method** row/column cross routing (`Insert` onto canvas or export directly to `.jef`/`.pes`)
-  - `Optimize Route` (`O`): re-routes selected cross-stitch areas (or the entire design when nothing is selected) into clean Danish-method chains with zero inter-cross jumps/trims while preserving backstitch/non-cross elements and full Undo/Redo
+  - `Draw X`: click-and-drag or click-by-click cross painting either from a `Sampled` cell stitch template cloned via `Pick` (replaying exact relative stitches and multi-visit forward/return sweeps) or synthetically (`1x–8x`, `Top:\`/`/`, `Edge`/`Center`/`Layered`) in either `Row` Danish (`/////` + `\\\\\`) or `Zig` zigzag (`/\/\/\/` + `\/\/\/\` with zero intra-row edges)
+  - `Strip`: built-in repeating border/strip pattern designer using the active `Row` or `Zig` cross router (`Insert` onto canvas or export directly to `.jef`/`.pes`)
+  - `Optimize Route` (`O`): re-routes selected cross-stitch areas (or the entire design when nothing is selected) into clean `Row` Danish or `Zig` zigzag chains with zero inter-cross jumps/trims while preserving backstitch/non-cross elements and full Undo/Redo
   - `Crop` & `Cut`: exact midpoint + atomic cross-cluster cropping and cutout with live dimmed preview
   - `Split V` / `Split H`: split large designs vertically or horizontally for multi-hoop stitching
   - `Clone` & `Merge`: clone regions or drop/merge external `.jef`/`.pes`/`.pec`/`.dst` fragments snapped to grid (hold `Alt`/`Ctrl` for free placement)
@@ -102,12 +102,12 @@ embroidery-studio [design.jef]
 | `View:Line` | Fast 1-pixel stitch line view |
 | `Elem` (`Sel Elem`) | Select connected element or drag box, move via mouse drag / arrows, recolor, or delete |
 | `SelX` (`Sel X`) | Select individual crosses or rectangular area, drag selected crosses, recolor, or delete |
-| `Draw` (`Draw X`) | Paint crosses matching active profile (`1x..8x`, `Top`, `Style`) with continuous trim-free routing |
+| `Draw` (`Draw X`) | Paint crosses using `Sampled` cell stitch clone or active synthetic profile (`1x..8x`, `Top`, `Style`, `Row`/`Zig`) |
 | `Strip` | Open repeating ornamental strip builder (`Insert`, `SaveAs`, `SaveJEF`) |
 | `Crop` / `Cut` | Keep only inside box (`Crop`) or cut out inside box (`Cut`) with live preview |
 | `SplV` / `SplH` | Split design into two valid `.jef` or `.pes` files along vertical or horizontal line |
 | `Clon` (`Clone`) | Copy boxed region into a movable grid-snapped fragment |
-| `Pick` | Eyedropper to copy color block AND full cross profile (pitch, origin, passes, top leg, style) |
+| `Pick` | Eyedropper to copy color block, synthetic profile, and exact real `Sampled` stitch template from clicked cell |
 
 ## Keyboard Shortcuts & Mouse Controls
 
@@ -118,8 +118,8 @@ embroidery-studio [design.jef]
 | `T` | Cycle view mode (`Thread` → `Blocks` → `Line`) |
 | `K` | Cycle thread thickness (`0.35` → `0.45` → `0.60 mm`) |
 | `P` | Cycle cross pass count (`1x`..`8x`) |
-| `X` / `D` | Toggle top diagonal (`\` vs `/`) / cycle cross style (`Edge` → `Center` → `Layered`) |
-| `O` | Optimize cross-stitch route into Danish method (selected area or whole design) |
+| `X` / `D` / `Z` | Toggle top diagonal (`\` vs `/`) / cycle cross style (or exit `Sampled`) / toggle `Row` (Danish) vs `Zig` (zigzag `/\/\/\/`) |
+| `O` | Optimize cross-stitch route into active `Row` or `Zig` mode (selected area or whole design) |
 | `[` / `]` | Decrease / increase grid pitch (`0.1 mm`) |
 | `1` / `2` / `3` | `Sel Elem` / `Sel X` / `Draw X` |
 | `4` / `5` | `Crop` / `Cut` |

@@ -1657,6 +1657,7 @@ void free_stitch_layer_cache(StitchLayerCache *cache) {
 
 void invalidate_stitch_layer_cache(StitchLayerCache *cache) {
     cache->valid = false;
+    cache->has_last_overlay_signature = false;
 }
 
 bool ensure_stitch_layer_cache(
@@ -2064,6 +2065,9 @@ void render_chain_subset_overlay(
         int32_t start_y = fast_round_to_int32(
             origin_screen_y + (double)(chain_points[0].position_y + params->world_offset_y) * scale
         );
+        bool has_prev_seg = false;
+        int32_t prev_seg_x = 0;
+        int32_t prev_seg_y = 0;
         const size_t chain_segments = chain.point_count - 1U;
         for (size_t local_index = 0U; local_index < chain_segments; local_index += 1U) {
             const StitchPoint next_point = chain_points[local_index + 1U];
@@ -2073,6 +2077,13 @@ void render_chain_subset_overlay(
             const int32_t end_y = fast_round_to_int32(
                 origin_screen_y + (double)(next_point.position_y + params->world_offset_y) * scale
             );
+            if (visual_flags == 2U && has_prev_seg && end_x == prev_seg_x && end_y == prev_seg_y) {
+                prev_seg_x = start_x;
+                prev_seg_y = start_y;
+                start_x = end_x;
+                start_y = end_y;
+                continue;
+            }
             const bool inside_viewport =
                 !((start_x < canvas->clip_min_x - cull_margin && end_x < canvas->clip_min_x - cull_margin) ||
                   (start_x >= canvas->clip_max_x + cull_margin && end_x >= canvas->clip_max_x + cull_margin) ||
@@ -2117,6 +2128,9 @@ void render_chain_subset_overlay(
                     seg_max_y + cull_margin + 1
                 );
             }
+            has_prev_seg = true;
+            prev_seg_x = start_x;
+            prev_seg_y = start_y;
             start_x = end_x;
             start_y = end_y;
         }

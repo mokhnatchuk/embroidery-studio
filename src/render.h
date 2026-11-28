@@ -99,6 +99,8 @@ typedef struct {
     int32_t last_viewport_left;
     int32_t last_viewport_top;
     uint64_t last_ui_signature;
+    uint64_t last_overlay_signature;
+    bool has_last_overlay_signature;
     bool last_modal_was_open;
     bool last_had_start_screen;
     bool has_prev_overlay;
