@@ -26,7 +26,7 @@ constexpr size_t MAX_PROP_BUTTONS = 20U;
 constexpr size_t MAX_STRIP_BUTTONS = 36U;
 constexpr size_t MAX_STRIP_HISTORY_STATES = 16U;
 constexpr size_t OPEN_DIALOG_FILTER_COUNT = 2U;
-constexpr size_t SAVE_DIALOG_FILTER_COUNT = 2U;
+constexpr size_t SAVE_DIALOG_FILTER_COUNT = 3U;
 
 static_assert(UI_FONT_GLYPH_COUNT == 203U, "UI font atlas must hold 203 pre-baked glyphs");
 

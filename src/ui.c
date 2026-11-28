@@ -52,7 +52,8 @@ const DialogFilterSpec open_dialog_filters[OPEN_DIALOG_FILTER_COUNT] = {
 };
 
 const DialogFilterSpec save_dialog_filters[SAVE_DIALOG_FILTER_COUNT] = {
-    {"JEF embroidery", "jef"},
+    {"Janome JEF", "jef"},
+    {"Brother PES", "pes"},
     {"All files", "*"}
 };
 
@@ -919,12 +920,14 @@ void draw_ui_text_centered(
         canvas->clip_max_y = box.y + box.height;
     }
 
-    const int32_t text_width = measure_ui_text_width(font, text);
-    int32_t origin_x = box.x + (box.width - text_width) / 2;
-    if (origin_x < box.x) {
-        origin_x = box.x;
+    if (canvas->clip_min_x < canvas->clip_max_x && canvas->clip_min_y < canvas->clip_max_y) {
+        const int32_t text_width = measure_ui_text_width(font, text);
+        int32_t origin_x = box.x + (box.width - text_width) / 2;
+        if (origin_x < box.x) {
+            origin_x = box.x;
+        }
+        draw_ui_text_vcentered(canvas, font, origin_x, box.y, box.height, text, packed_color);
     }
-    draw_ui_text_vcentered(canvas, font, origin_x, box.y, box.height, text, packed_color);
 
     canvas->clip_min_x = saved_min_x;
     canvas->clip_min_y = saved_min_y;
@@ -2076,6 +2079,23 @@ bool hit_test_slider_layout(const EditorLayout *layout, int32_t mouse_x, int32_t
     );
 }
 
+static int32_t effective_color_scroll_offset(const EditorState *state, const EditorLayout *layout) {
+    const int32_t row_height = get_editor_color_row_height(state);
+    const int32_t content_height = (int32_t)state->design.block_count * row_height;
+    int32_t maximum_scroll = content_height - layout->colors_list_rect.height;
+    if (maximum_scroll < 0) {
+        maximum_scroll = 0;
+    }
+    int32_t scroll_offset = state->color_scroll_offset;
+    if (scroll_offset < 0) {
+        scroll_offset = 0;
+    }
+    if (scroll_offset > maximum_scroll) {
+        scroll_offset = maximum_scroll;
+    }
+    return scroll_offset;
+}
+
 ColorListHitKind hit_test_color_list(
     const EditorState *state,
     const EditorLayout *layout,
@@ -2097,9 +2117,10 @@ ColorListHitKind hit_test_color_list(
     const int32_t row_height = scale_ui_px(ui_scale, COLOR_ROW_HEIGHT);
     const int32_t btn_size = scale_ui_px(ui_scale, COLOR_ROW_BTN_SIZE);
     const int32_t btn_gap = scale_ui_px(ui_scale, COLOR_ROW_BTN_GAP);
+    const int32_t scroll_offset = effective_color_scroll_offset(state, layout);
 
     const int32_t row_index_signed =
-        (mouse_y - layout->colors_list_rect.y + state->color_scroll_offset) / row_height;
+        (mouse_y - layout->colors_list_rect.y + scroll_offset) / row_height;
     if (row_index_signed < 0 || (size_t)row_index_signed >= state->design.block_count) {
         return COLOR_LIST_HIT_PANEL_EMPTY;
     }
@@ -2109,7 +2130,7 @@ ColorListHitKind hit_test_color_list(
     }
 
     const int32_t row_y =
-        layout->colors_list_rect.y + row_index_signed * row_height - state->color_scroll_offset;
+        layout->colors_list_rect.y + row_index_signed * row_height - scroll_offset;
     const int32_t buttons_total_w = 5 * btn_size + 4 * btn_gap;
     const int32_t buttons_start_x =
         layout->colors_list_rect.x + layout->colors_list_rect.width - scale_ui_px(ui_scale, 4) - buttons_total_w;
@@ -2279,7 +2300,7 @@ static void render_top_bar(PixelCanvas *canvas, const EditorState *state, const 
         const int32_t title_right = panel_btn->left_x - scale_ui_px(ui_scale, 10);
         if (title_right - title_left >= scale_ui_px(ui_scale, 64)) {
             char file_badge[160] = {};
-            const char *base_name = "untitled.jef";
+            const char *base_name = "untitled";
             if (state->has_file_path) {
                 base_name = basename_of_path(state->current_file_path);
             }
@@ -2384,10 +2405,11 @@ static void render_right_panel(PixelCanvas *canvas, const EditorState *state, co
     static const char *const row_symbols[5] = {"V", "^", "v", "C", "X"};
     const int32_t buttons_total_w = 5 * btn_size + 4 * btn_gap;
     const int32_t buttons_start_x = list_rect.x + list_rect.width - pad_4 - buttons_total_w;
+    const int32_t scroll_offset = effective_color_scroll_offset(state, layout);
 
     for (size_t block_index = 0U; block_index < state->design.block_count; block_index += 1U) {
         const int32_t row_y =
-            list_rect.y + (int32_t)block_index * row_height - state->color_scroll_offset;
+            list_rect.y + (int32_t)block_index * row_height - scroll_offset;
         if (row_y + row_height < list_rect.y || row_y >= list_rect.y + list_rect.height) {
             continue;
         }

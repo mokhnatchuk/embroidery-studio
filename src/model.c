@@ -86,6 +86,16 @@ uint32_t read_uint32_little_endian(const uint8_t *bytes, size_t offset) {
     return byte_zero | byte_one | byte_two | byte_three;
 }
 
+void write_uint16_little_endian(uint8_t *destination, size_t offset, uint16_t value) {
+    const uint32_t wide_value = (uint32_t)value;
+    destination[offset] = (uint8_t)(wide_value & 0xFFU);
+    destination[offset + 1U] = (uint8_t)((wide_value >> 8U) & 0xFFU);
+}
+
+void write_int16_little_endian(uint8_t *destination, size_t offset, int16_t value) {
+    write_uint16_little_endian(destination, offset, (uint16_t)value);
+}
+
 void write_uint32_little_endian(uint8_t *destination, size_t offset, uint32_t value) {
     destination[offset] = (uint8_t)(value & 0xFFU);
     destination[offset + 1U] = (uint8_t)((value >> 8U) & 0xFFU);
@@ -141,6 +151,26 @@ uint8_t find_nearest_janome_color(RgbColor target_color) {
     int64_t best_distance = INT64_MAX;
     for (size_t palette_index = 1U; palette_index < JANOME_PALETTE_COUNT; palette_index += 1U) {
         const RgbColor candidate = janome_palette[palette_index];
+        const int64_t delta_red = (int64_t)target_color.red - (int64_t)candidate.red;
+        const int64_t delta_green = (int64_t)target_color.green - (int64_t)candidate.green;
+        const int64_t delta_blue = (int64_t)target_color.blue - (int64_t)candidate.blue;
+        const int64_t weighted_distance =
+            2LL * delta_red * delta_red +
+            4LL * delta_green * delta_green +
+            3LL * delta_blue * delta_blue;
+        if (weighted_distance < best_distance) {
+            best_distance = weighted_distance;
+            best_index = (uint8_t)palette_index;
+        }
+    }
+    return best_index;
+}
+
+uint8_t find_nearest_brother_color(RgbColor target_color) {
+    uint8_t best_index = 20U;
+    int64_t best_distance = INT64_MAX;
+    for (size_t palette_index = 1U; palette_index < BROTHER_PALETTE_COUNT; palette_index += 1U) {
+        const RgbColor candidate = brother_palette[palette_index];
         const int64_t delta_red = (int64_t)target_color.red - (int64_t)candidate.red;
         const int64_t delta_green = (int64_t)target_color.green - (int64_t)candidate.green;
         const int64_t delta_blue = (int64_t)target_color.blue - (int64_t)candidate.blue;

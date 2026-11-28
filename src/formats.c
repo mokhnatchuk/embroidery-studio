@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -945,18 +946,126 @@ cleanup:
     return succeeded;
 }
 
-bool write_jef_file(const StitchDesign *design, const char *output_path) {
+typedef struct {
+    const uint8_t *bytes;
+    size_t byte_count;
+} OutputChunk;
+
+/* Atomic write via temp file in the same directory to avoid EXDEV on USB drives. */
+static bool write_chunks_atomically(
+    const char *output_path,
+    const OutputChunk *chunks,
+    size_t chunk_count
+) {
     bool succeeded = false;
     FILE *output_file = nullptr;
     bool temp_file_created = false;
     char temp_path[MAX_PATH_BUFFER] = {};
+
+    if (output_path == nullptr || output_path[0] == '\0') {
+        log_format_error("Invalid output file path");
+        goto cleanup;
+    }
+
+    const int temp_written = snprintf(
+        temp_path,
+        sizeof(temp_path),
+        "%s.tmp.%ld",
+        output_path,
+        (long)getpid()
+    );
+    if (temp_written <= 0 || (size_t)temp_written >= sizeof(temp_path)) {
+        log_format_error("Temporary output path exceeds maximum length");
+        goto cleanup;
+    }
+
+    output_file = fopen(temp_path, "wb");
+    if (output_file == nullptr) {
+        log_format_errno_error("Failed to open temporary output file", errno);
+        goto cleanup;
+    }
+    temp_file_created = true;
+
+    for (size_t chunk_index = 0U; chunk_index < chunk_count; chunk_index += 1U) {
+        if (chunks[chunk_index].byte_count == 0U) {
+            continue;
+        }
+        if (chunks[chunk_index].bytes == nullptr ||
+            fwrite(chunks[chunk_index].bytes, 1U, chunks[chunk_index].byte_count, output_file) !=
+                chunks[chunk_index].byte_count) {
+            log_format_error("Failed to write embroidery output chunk");
+            goto cleanup;
+        }
+    }
+
+    if (fflush(output_file) != 0) {
+        log_format_errno_error("Failed to flush output file", errno);
+        goto cleanup;
+    }
+    const int output_descriptor = fileno(output_file);
+    if (output_descriptor < 0 || fsync(output_descriptor) != 0) {
+        log_format_errno_error("Failed to sync output file", errno);
+        goto cleanup;
+    }
+    if (fclose(output_file) != 0) {
+        output_file = nullptr;
+        log_format_errno_error("Failed to close output file", errno);
+        goto cleanup;
+    }
+    output_file = nullptr;
+
+    if (rename(temp_path, output_path) != 0) {
+        log_format_errno_error("Failed to finalize output file", errno);
+        goto cleanup;
+    }
+    temp_file_created = false;
+    succeeded = true;
+
+cleanup:
+    if (output_file != nullptr) {
+        (void)fclose(output_file);
+    }
+    if (temp_file_created) {
+        (void)remove(temp_path);
+    }
+    return succeeded;
+}
+
+static bool byte_buffer_append_u16_le(ByteBuffer *buffer, uint16_t value) {
+    uint8_t bytes[2] = {};
+    write_uint16_little_endian(bytes, 0U, value);
+    return byte_buffer_append(buffer, bytes, sizeof(bytes));
+}
+
+static bool byte_buffer_append_i16_le(ByteBuffer *buffer, int16_t value) {
+    uint8_t bytes[2] = {};
+    write_int16_little_endian(bytes, 0U, value);
+    return byte_buffer_append(buffer, bytes, sizeof(bytes));
+}
+
+static bool byte_buffer_append_u32_le(ByteBuffer *buffer, uint32_t value) {
+    uint8_t bytes[4] = {};
+    write_uint32_little_endian(bytes, 0U, value);
+    return byte_buffer_append(buffer, bytes, sizeof(bytes));
+}
+
+static bool byte_buffer_append_f32_le(ByteBuffer *buffer, float value) {
+    static_assert(sizeof(float) == sizeof(uint32_t), "float must be 32-bit IEEE 754");
+    uint32_t raw_bits = 0U;
+    memcpy(&raw_bits, &value, sizeof(raw_bits));
+    return byte_buffer_append_u32_le(buffer, raw_bits);
+}
+
+bool write_jef_file(const StitchDesign *design, const char *output_path) {
+    bool succeeded = false;
     uint8_t *header_buffer = nullptr;
     size_t *active_blocks = nullptr;
     size_t *ordered_chains = nullptr;
     size_t ordered_chain_count = 0U;
     ByteBuffer stitch_stream = {};
 
-    if (design->block_count == 0U || design->chain_count == 0U) {
+    if (design == nullptr || output_path == nullptr || output_path[0] == '\0' ||
+        design->block_count == 0U || design->chain_count == 0U) {
         log_format_error("Cannot export empty embroidery design");
         goto cleanup;
     }
@@ -1194,65 +1303,13 @@ bool write_jef_file(const StitchDesign *design, const char *output_path) {
         );
     }
 
-    /* Atomic write via temp file in the same directory to avoid EXDEV on USB drives. */
-    const int temp_written = snprintf(
-        temp_path,
-        sizeof(temp_path),
-        "%s.tmp.%ld",
-        output_path,
-        (long)getpid()
-    );
-    if (temp_written <= 0 || (size_t)temp_written >= sizeof(temp_path)) {
-        log_format_error("Temporary output path exceeds maximum length");
-        goto cleanup;
-    }
-
-    output_file = fopen(temp_path, "wb");
-    if (output_file == nullptr) {
-        log_format_errno_error("Failed to open temporary JEF output file", errno);
-        goto cleanup;
-    }
-    temp_file_created = true;
-
-    if (fwrite(header_buffer, 1U, header_size, output_file) != header_size) {
-        log_format_error("Failed to write JEF header");
-        goto cleanup;
-    }
-    if (fwrite(stitch_stream.bytes, 1U, stitch_stream.byte_count, output_file) !=
-        stitch_stream.byte_count) {
-        log_format_error("Failed to write JEF stitch data");
-        goto cleanup;
-    }
-    if (fflush(output_file) != 0) {
-        log_format_errno_error("Failed to flush JEF output file", errno);
-        goto cleanup;
-    }
-    const int output_descriptor = fileno(output_file);
-    if (output_descriptor < 0 || fsync(output_descriptor) != 0) {
-        log_format_errno_error("Failed to sync JEF output file", errno);
-        goto cleanup;
-    }
-    if (fclose(output_file) != 0) {
-        output_file = nullptr;
-        log_format_errno_error("Failed to close JEF output file", errno);
-        goto cleanup;
-    }
-    output_file = nullptr;
-
-    if (rename(temp_path, output_path) != 0) {
-        log_format_errno_error("Failed to finalize JEF output file", errno);
-        goto cleanup;
-    }
-    temp_file_created = false;
-    succeeded = true;
+    const OutputChunk chunks[2] = {
+        {.bytes = header_buffer, .byte_count = header_size},
+        {.bytes = stitch_stream.bytes, .byte_count = stitch_stream.byte_count}
+    };
+    succeeded = write_chunks_atomically(output_path, chunks, 2U);
 
 cleanup:
-    if (output_file != nullptr) {
-        (void)fclose(output_file);
-    }
-    if (temp_file_created) {
-        (void)remove(temp_path);
-    }
     free(header_buffer);
     free(active_blocks);
     free(ordered_chains);
@@ -1260,9 +1317,909 @@ cleanup:
     return succeeded;
 }
 
-bool build_suffixed_jef_path(
+static int32_t clamp_pec_step(int64_t delta) {
+    if (delta > PEC_MAX_STEP) {
+        return PEC_MAX_STEP;
+    }
+    if (delta < -PEC_MAX_STEP) {
+        return -PEC_MAX_STEP;
+    }
+    return (int32_t)delta;
+}
+
+static bool emit_pec_long_axis(ByteBuffer *stream, int32_t delta, uint8_t flag_bits) {
+    const uint32_t encoded_twelve = (uint32_t)delta & 0x0FFFU;
+    const uint8_t bytes[2] = {
+        (uint8_t)(flag_bits | ((encoded_twelve >> 8U) & 0x0FU)),
+        (uint8_t)(encoded_twelve & 0xFFU)
+    };
+    return byte_buffer_append(stream, bytes, sizeof(bytes));
+}
+
+static bool emit_pec_stitch_axis(ByteBuffer *stream, int32_t delta) {
+    if (delta >= -PEC_SHORT_STEP_LIMIT && delta <= PEC_SHORT_STEP_LIMIT) {
+        const uint8_t short_byte = (uint8_t)((uint32_t)delta & 0x7FU);
+        return byte_buffer_append(stream, &short_byte, 1U);
+    }
+    return emit_pec_long_axis(stream, delta, 0x80U);
+}
+
+static bool emit_pec_move_sequence(
+    ByteBuffer *stream,
+    int64_t *needle_x,
+    int64_t *needle_y,
+    int64_t target_x,
+    int64_t target_y,
+    bool emit_trim,
+    bool force_zero_move
+) {
+    int64_t remaining_x = target_x - *needle_x;
+    int64_t remaining_y = target_y - *needle_y;
+    uint8_t flag_bits = 0x90U;
+    if (emit_trim) {
+        flag_bits = 0xA0U;
+    }
+
+    if (remaining_x == 0LL && remaining_y == 0LL) {
+        if (!force_zero_move) {
+            return true;
+        }
+        return emit_pec_long_axis(stream, 0, flag_bits) &&
+               emit_pec_long_axis(stream, 0, flag_bits);
+    }
+
+    while (remaining_x != 0LL || remaining_y != 0LL) {
+        const int32_t step_x = clamp_pec_step(remaining_x);
+        const int32_t step_y = clamp_pec_step(remaining_y);
+        if (!emit_pec_long_axis(stream, step_x, flag_bits) ||
+            !emit_pec_long_axis(stream, step_y, flag_bits)) {
+            return false;
+        }
+        remaining_x -= (int64_t)step_x;
+        remaining_y -= (int64_t)step_y;
+        *needle_x += (int64_t)step_x;
+        *needle_y += (int64_t)step_y;
+    }
+    return true;
+}
+
+static bool emit_pec_stitch_move(
+    ByteBuffer *stream,
+    int64_t *needle_x,
+    int64_t *needle_y,
+    int64_t target_x,
+    int64_t target_y
+) {
+    const int64_t origin_x = *needle_x;
+    const int64_t origin_y = *needle_y;
+    const int64_t total_delta_x = target_x - origin_x;
+    const int64_t total_delta_y = target_y - origin_y;
+    if (total_delta_x == 0LL && total_delta_y == 0LL) {
+        return true;
+    }
+
+    int64_t magnitude_x = total_delta_x;
+    if (magnitude_x < 0LL) {
+        magnitude_x = -magnitude_x;
+    }
+    int64_t magnitude_y = total_delta_y;
+    if (magnitude_y < 0LL) {
+        magnitude_y = -magnitude_y;
+    }
+    int64_t dominant_delta = magnitude_x;
+    if (magnitude_y > dominant_delta) {
+        dominant_delta = magnitude_y;
+    }
+
+    const int64_t step_count = (dominant_delta + PEC_MAX_STEP - 1LL) / PEC_MAX_STEP;
+    for (int64_t step_index = 1LL; step_index <= step_count; step_index += 1LL) {
+        const int64_t next_x = origin_x + (total_delta_x * step_index) / step_count;
+        const int64_t next_y = origin_y + (total_delta_y * step_index) / step_count;
+        const int32_t step_x = clamp_pec_step(next_x - *needle_x);
+        const int32_t step_y = clamp_pec_step(next_y - *needle_y);
+        if (!emit_pec_stitch_axis(stream, step_x) ||
+            !emit_pec_stitch_axis(stream, step_y)) {
+            return false;
+        }
+        *needle_x += (int64_t)step_x;
+        *needle_y += (int64_t)step_y;
+    }
+    return true;
+}
+
+static bool emit_pec_chain(
+    const StitchDesign *design,
+    StitchChain chain,
+    int64_t shift_x,
+    int64_t shift_y,
+    ByteBuffer *stitch_stream,
+    int64_t *needle_x,
+    int64_t *needle_y,
+    bool has_previous_chain_in_block
+) {
+    const StitchPoint first_point = design->points[chain.point_offset];
+    const int64_t start_x = (int64_t)first_point.position_x + shift_x;
+    const int64_t start_y = (int64_t)first_point.position_y + shift_y;
+
+    int64_t jump_abs_x = start_x - *needle_x;
+    if (jump_abs_x < 0LL) {
+        jump_abs_x = -jump_abs_x;
+    }
+    int64_t jump_abs_y = start_y - *needle_y;
+    if (jump_abs_y < 0LL) {
+        jump_abs_y = -jump_abs_y;
+    }
+    const bool emit_trim =
+        has_previous_chain_in_block &&
+        (chain.start_was_cut || jump_abs_x > 30LL || jump_abs_y > 30LL);
+
+    if (!emit_pec_move_sequence(
+            stitch_stream,
+            needle_x,
+            needle_y,
+            start_x,
+            start_y,
+            emit_trim,
+            has_previous_chain_in_block
+        )) {
+        return false;
+    }
+
+    /* Drop needle at the first point of the chain so parser opens chain at exact coordinates. */
+    const uint8_t anchor_stitch[2] = {0x00U, 0x00U};
+    if (!byte_buffer_append(stitch_stream, anchor_stitch, sizeof(anchor_stitch))) {
+        return false;
+    }
+
+    for (size_t local_index = 1U; local_index < chain.point_count; local_index += 1U) {
+        const StitchPoint point = design->points[chain.point_offset + local_index];
+        const int64_t target_x = (int64_t)point.position_x + shift_x;
+        const int64_t target_y = (int64_t)point.position_y + shift_y;
+        if (!emit_pec_stitch_move(stitch_stream, needle_x, needle_y, target_x, target_y)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void set_pec_preview_pixel(uint8_t *graphic_bytes, int32_t col, int32_t row) {
+    if (col < 0 || col >= (int32_t)PEC_GRAPHIC_WIDTH ||
+        row < 0 || row >= (int32_t)PEC_GRAPHIC_HEIGHT) {
+        return;
+    }
+    const size_t byte_index = (size_t)row * 6U + (size_t)(col / 8);
+    const uint32_t bit_shift = (uint32_t)(col % 8);
+    graphic_bytes[byte_index] |= (uint8_t)(1U << bit_shift);
+}
+
+static void draw_pec_preview_line(
+    uint8_t *graphic_bytes,
+    int32_t start_x,
+    int32_t start_y,
+    int32_t end_x,
+    int32_t end_y
+) {
+    int32_t delta_x = end_x - start_x;
+    int32_t step_x = 1;
+    if (delta_x < 0) {
+        delta_x = -delta_x;
+        step_x = -1;
+    }
+    int32_t delta_y = end_y - start_y;
+    int32_t step_y = 1;
+    if (delta_y < 0) {
+        delta_y = -delta_y;
+        step_y = -1;
+    }
+
+    int32_t current_x = start_x;
+    int32_t current_y = start_y;
+    int32_t error_term = delta_x - delta_y;
+    for (;;) {
+        set_pec_preview_pixel(graphic_bytes, current_x, current_y);
+        if (current_x == end_x && current_y == end_y) {
+            break;
+        }
+        const int32_t doubled_error = error_term * 2;
+        if (doubled_error > -delta_y) {
+            error_term -= delta_y;
+            current_x += step_x;
+        }
+        if (doubled_error < delta_x) {
+            error_term += delta_x;
+            current_y += step_y;
+        }
+    }
+}
+
+static void draw_pec_preview_border(uint8_t *composite_graphic) {
+    for (int32_t col = 4; col <= 43; col += 1) {
+        set_pec_preview_pixel(composite_graphic, col, 1);
+        set_pec_preview_pixel(composite_graphic, col, 36);
+    }
+    for (int32_t row = 4; row <= 33; row += 1) {
+        set_pec_preview_pixel(composite_graphic, 1, row);
+        set_pec_preview_pixel(composite_graphic, 46, row);
+    }
+    set_pec_preview_pixel(composite_graphic, 3, 2);
+    set_pec_preview_pixel(composite_graphic, 2, 3);
+    set_pec_preview_pixel(composite_graphic, 44, 2);
+    set_pec_preview_pixel(composite_graphic, 45, 3);
+    set_pec_preview_pixel(composite_graphic, 3, 35);
+    set_pec_preview_pixel(composite_graphic, 2, 34);
+    set_pec_preview_pixel(composite_graphic, 44, 35);
+    set_pec_preview_pixel(composite_graphic, 45, 34);
+}
+
+static bool build_pec_preview_graphics(
+    const StitchDesign *design,
+    const size_t *ordered_chains,
+    size_t ordered_chain_count,
+    size_t exported_block_count,
+    int64_t screen_min_x,
+    int64_t screen_max_x,
+    int64_t screen_min_y,
+    int64_t screen_max_y,
+    uint8_t **graphics_out,
+    size_t *graphics_size_out
+) {
+    *graphics_out = nullptr;
+    *graphics_size_out = 0U;
+
+    size_t graphic_count = 0U;
+    size_t total_bytes = 0U;
+    if (ckd_add(&graphic_count, exported_block_count, (size_t)1U) ||
+        ckd_mul(&total_bytes, graphic_count, PEC_GRAPHIC_BYTES)) {
+        return false;
+    }
+
+    uint8_t *graphics = (uint8_t *)calloc(1U, total_bytes);
+    if (graphics == nullptr) {
+        return false;
+    }
+
+    draw_pec_preview_border(graphics);
+
+    double span_x = (double)(screen_max_x - screen_min_x);
+    double span_y = (double)(screen_max_y - screen_min_y);
+    if (span_x < 1.0) {
+        span_x = 1.0;
+    }
+    if (span_y < 1.0) {
+        span_y = 1.0;
+    }
+    constexpr double INNER_WIDTH = 40.0;
+    constexpr double INNER_HEIGHT = 30.0;
+    double scale = INNER_WIDTH / span_x;
+    if (INNER_HEIGHT / span_y < scale) {
+        scale = INNER_HEIGHT / span_y;
+    }
+    const double scaled_width = span_x * scale;
+    const double scaled_height = span_y * scale;
+    const double offset_x = 3.5 + (INNER_WIDTH - scaled_width) * 0.5;
+    const double offset_y = 3.5 + (INNER_HEIGHT - scaled_height) * 0.5;
+
+    size_t current_order_index = 0U;
+    size_t previous_block = SIZE_MAX;
+    for (size_t order_slot = 0U; order_slot < ordered_chain_count; order_slot += 1U) {
+        const StitchChain chain = design->chains[ordered_chains[order_slot]];
+        if (previous_block != SIZE_MAX && chain.color_block_index != previous_block) {
+            current_order_index += 1U;
+        }
+        previous_block = chain.color_block_index;
+        if (current_order_index >= exported_block_count) {
+            break;
+        }
+        uint8_t *block_graphic = graphics + (1U + current_order_index) * PEC_GRAPHIC_BYTES;
+        for (size_t local_index = 0U; local_index + 1U < chain.point_count; local_index += 1U) {
+            const StitchPoint point_a = design->points[chain.point_offset + local_index];
+            const StitchPoint point_b = design->points[chain.point_offset + local_index + 1U];
+            const int32_t ax = (int32_t)llround(offset_x + (double)((int64_t)point_a.position_x - screen_min_x) * scale);
+            const int32_t ay = (int32_t)llround(offset_y + (double)((int64_t)point_a.position_y - screen_min_y) * scale);
+            const int32_t bx = (int32_t)llround(offset_x + (double)((int64_t)point_b.position_x - screen_min_x) * scale);
+            const int32_t by = (int32_t)llround(offset_y + (double)((int64_t)point_b.position_y - screen_min_y) * scale);
+            draw_pec_preview_line(graphics, ax, ay, bx, by);
+            draw_pec_preview_line(block_graphic, ax, ay, bx, by);
+        }
+    }
+
+    *graphics_out = graphics;
+    *graphics_size_out = total_bytes;
+    return true;
+}
+
+static bool build_pes_v1_minimal_header(ByteBuffer *pes_buffer, bool large_hoop) {
+    const uint8_t magic[8] = {'#', 'P', 'E', 'S', '0', '0', '0', '1'};
+    uint16_t hoop_flag = 0U;
+    if (large_hoop) {
+        hoop_flag = 1U;
+    }
+    return byte_buffer_append(pes_buffer, magic, sizeof(magic)) &&
+           byte_buffer_append_u32_le(pes_buffer, 22U) &&
+           byte_buffer_append_u16_le(pes_buffer, hoop_flag) &&
+           byte_buffer_append_u16_le(pes_buffer, 1U) &&
+           byte_buffer_append_u16_le(pes_buffer, 0U) &&
+           byte_buffer_append_u16_le(pes_buffer, 0xFFFFU) &&
+           byte_buffer_append_u16_le(pes_buffer, 0U);
+}
+
+/* Build PES v1 (#PES0001) container with CEmbOne + CSewSeg objects for full software/hardware compatibility. */
+static bool build_pes_v1_section(
+    const StitchDesign *design,
+    const size_t *ordered_chains,
+    size_t ordered_chain_count,
+    const uint8_t *brother_colors,
+    size_t exported_block_count,
+    int64_t screen_min_x,
+    int64_t screen_max_x,
+    int64_t screen_min_y,
+    int64_t screen_max_y,
+    ByteBuffer *pes_buffer
+) {
+    bool succeeded = false;
+    uint16_t *color_first_segment = nullptr;
+    const int64_t design_width = screen_max_x - screen_min_x;
+    const int64_t design_height = screen_max_y - screen_min_y;
+    const bool large_hoop = (design_width > 1000LL || design_height > 1000LL);
+
+    /* Count total CSewSeg segments (jump + stitch chunks) to confirm 16-bit PES v1 limits. */
+    constexpr size_t MAX_SEW_CHUNK_POINTS = 16000U;
+    size_t total_segments = 0U;
+    bool fits_sew_seg = (design_width <= 32000LL && design_height <= 32000LL);
+    for (size_t order_slot = 0U; fits_sew_seg && order_slot < ordered_chain_count; order_slot += 1U) {
+        const StitchChain chain = design->chains[ordered_chains[order_slot]];
+        const size_t stitch_chunks = (chain.point_count + MAX_SEW_CHUNK_POINTS - 1U) / MAX_SEW_CHUNK_POINTS;
+        if (ckd_add(&total_segments, total_segments, 1U + stitch_chunks) ||
+            total_segments > (size_t)UINT16_MAX) {
+            fits_sew_seg = false;
+        }
+    }
+
+    if (!fits_sew_seg || total_segments == 0U) {
+        succeeded = build_pes_v1_minimal_header(pes_buffer, large_hoop);
+        goto cleanup;
+    }
+
+    color_first_segment = (uint16_t *)calloc(exported_block_count, sizeof(uint16_t));
+    if (color_first_segment == nullptr) {
+        goto cleanup;
+    }
+
+    const uint8_t magic[8] = {'#', 'P', 'E', 'S', '0', '0', '0', '1'};
+    const uint8_t emb_one_tag[7] = {'C', 'E', 'm', 'b', 'O', 'n', 'e'};
+    const uint8_t sew_seg_tag[7] = {'C', 'S', 'e', 'w', 'S', 'e', 'g'};
+    uint16_t hoop_flag = 0U;
+    if (large_hoop) {
+        hoop_flag = 1U;
+    }
+
+    if (!byte_buffer_append(pes_buffer, magic, sizeof(magic)) ||
+        !byte_buffer_append_u32_le(pes_buffer, 0U) ||
+        !byte_buffer_append_u16_le(pes_buffer, hoop_flag) ||
+        !byte_buffer_append_u16_le(pes_buffer, 1U) ||
+        !byte_buffer_append_u16_le(pes_buffer, 1U) ||
+        !byte_buffer_append_u16_le(pes_buffer, 0xFFFFU) ||
+        !byte_buffer_append_u16_le(pes_buffer, 0U) ||
+        !byte_buffer_append_u16_le(pes_buffer, 7U) ||
+        !byte_buffer_append(pes_buffer, emb_one_tag, sizeof(emb_one_tag))) {
+        goto cleanup;
+    }
+
+    const uint8_t zero_bounds[16] = {};
+    const float translate_x = 1000.0f - (float)design_width * 0.5f;
+    const float translate_y = 1000.0f + (float)design_height * 0.5f;
+    const uint8_t zero_pad_8[8] = {};
+
+    if (!byte_buffer_append(pes_buffer, zero_bounds, sizeof(zero_bounds)) ||
+        !byte_buffer_append_f32_le(pes_buffer, 1.0f) ||
+        !byte_buffer_append_f32_le(pes_buffer, 0.0f) ||
+        !byte_buffer_append_f32_le(pes_buffer, 0.0f) ||
+        !byte_buffer_append_f32_le(pes_buffer, 1.0f) ||
+        !byte_buffer_append_f32_le(pes_buffer, translate_x) ||
+        !byte_buffer_append_f32_le(pes_buffer, translate_y) ||
+        !byte_buffer_append_u16_le(pes_buffer, 1U) ||
+        !byte_buffer_append_i16_le(pes_buffer, 0) ||
+        !byte_buffer_append_i16_le(pes_buffer, 0) ||
+        !byte_buffer_append_u16_le(pes_buffer, (uint16_t)design_width) ||
+        !byte_buffer_append_u16_le(pes_buffer, (uint16_t)design_height) ||
+        !byte_buffer_append(pes_buffer, zero_pad_8, sizeof(zero_pad_8)) ||
+        !byte_buffer_append_u16_le(pes_buffer, (uint16_t)total_segments) ||
+        !byte_buffer_append_u16_le(pes_buffer, 0xFFFFU) ||
+        !byte_buffer_append_u16_le(pes_buffer, 0U) ||
+        !byte_buffer_append_u16_le(pes_buffer, 7U) ||
+        !byte_buffer_append(pes_buffer, sew_seg_tag, sizeof(sew_seg_tag))) {
+        goto cleanup;
+    }
+
+    int16_t cursor_x = (int16_t)(design_width / 2LL);
+    int16_t cursor_y = (int16_t)(-(design_height / 2LL));
+    size_t segment_index = 0U;
+    size_t color_order_index = 0U;
+    size_t previous_block = SIZE_MAX;
+
+    for (size_t order_slot = 0U; order_slot < ordered_chain_count; order_slot += 1U) {
+        const StitchChain chain = design->chains[ordered_chains[order_slot]];
+        if (previous_block != SIZE_MAX && chain.color_block_index != previous_block) {
+            color_order_index += 1U;
+            if (color_order_index < exported_block_count) {
+                color_first_segment[color_order_index] = (uint16_t)segment_index;
+            }
+        } else if (previous_block == SIZE_MAX) {
+            color_first_segment[0] = 0U;
+        }
+        previous_block = chain.color_block_index;
+
+        const uint16_t brother_color = (uint16_t)brother_colors[color_order_index];
+        const StitchPoint start_pt = design->points[chain.point_offset];
+        const int16_t start_x = (int16_t)((int64_t)start_pt.position_x - screen_min_x);
+        const int16_t start_y = (int16_t)((int64_t)start_pt.position_y - screen_max_y);
+
+        /* Jump segment to start of chain. */
+        if (segment_index > 0U && !byte_buffer_append_u16_le(pes_buffer, 0x8003U)) {
+            goto cleanup;
+        }
+        if (!byte_buffer_append_u16_le(pes_buffer, 1U) ||
+            !byte_buffer_append_u16_le(pes_buffer, brother_color) ||
+            !byte_buffer_append_u16_le(pes_buffer, 2U) ||
+            !byte_buffer_append_i16_le(pes_buffer, cursor_x) ||
+            !byte_buffer_append_i16_le(pes_buffer, cursor_y) ||
+            !byte_buffer_append_i16_le(pes_buffer, start_x) ||
+            !byte_buffer_append_i16_le(pes_buffer, start_y)) {
+            goto cleanup;
+        }
+        segment_index += 1U;
+
+        /* Stitch segment(s) covering all chain points. */
+        size_t chunk_start = 0U;
+        while (chunk_start < chain.point_count) {
+            size_t chunk_points = chain.point_count - chunk_start;
+            if (chunk_points > MAX_SEW_CHUNK_POINTS) {
+                chunk_points = MAX_SEW_CHUNK_POINTS;
+            }
+            if (!byte_buffer_append_u16_le(pes_buffer, 0x8003U) ||
+                !byte_buffer_append_u16_le(pes_buffer, 0U) ||
+                !byte_buffer_append_u16_le(pes_buffer, brother_color) ||
+                !byte_buffer_append_u16_le(pes_buffer, (uint16_t)chunk_points)) {
+                goto cleanup;
+            }
+            for (size_t offset = 0U; offset < chunk_points; offset += 1U) {
+                const StitchPoint pt = design->points[chain.point_offset + chunk_start + offset];
+                const int16_t pt_x = (int16_t)((int64_t)pt.position_x - screen_min_x);
+                const int16_t pt_y = (int16_t)((int64_t)pt.position_y - screen_max_y);
+                if (!byte_buffer_append_i16_le(pes_buffer, pt_x) ||
+                    !byte_buffer_append_i16_le(pes_buffer, pt_y)) {
+                    goto cleanup;
+                }
+                cursor_x = pt_x;
+                cursor_y = pt_y;
+            }
+            segment_index += 1U;
+            chunk_start += chunk_points;
+        }
+    }
+
+    if (!byte_buffer_append_u16_le(pes_buffer, (uint16_t)exported_block_count)) {
+        goto cleanup;
+    }
+    for (size_t color_index = 0U; color_index < exported_block_count; color_index += 1U) {
+        if (!byte_buffer_append_u16_le(pes_buffer, color_first_segment[color_index]) ||
+            !byte_buffer_append_u16_le(pes_buffer, (uint16_t)brother_colors[color_index])) {
+            goto cleanup;
+        }
+    }
+    if (!byte_buffer_append_u32_le(pes_buffer, 0U)) {
+        goto cleanup;
+    }
+    if (pes_buffer->byte_count > (size_t)UINT32_MAX) {
+        goto cleanup;
+    }
+    write_uint32_little_endian(pes_buffer->bytes, 8U, (uint32_t)pes_buffer->byte_count);
+    succeeded = true;
+
+cleanup:
+    free(color_first_segment);
+    return succeeded;
+}
+
+static void populate_pec_label_from_path(uint8_t *pec_header, const char *output_path) {
+    pec_header[0] = (uint8_t)'L';
+    pec_header[1] = (uint8_t)'A';
+    pec_header[2] = (uint8_t)':';
+    memset(pec_header + 3U, ' ', 16U);
+
+    const char *file_name = output_path;
+    const char *last_slash = strrchr(output_path, '/');
+    if (last_slash != nullptr) {
+        file_name = last_slash + 1;
+    }
+    const char *last_dot = strrchr(file_name, '.');
+    size_t stem_length = strlen(file_name);
+    if (last_dot != nullptr) {
+        stem_length = (size_t)(last_dot - file_name);
+    }
+
+    size_t written = 0U;
+    for (size_t index = 0U; index < stem_length && written < 16U; index += 1U) {
+        const unsigned char byte_value = (unsigned char)file_name[index];
+        if (byte_value >= 0x20U && byte_value <= 0x7EU) {
+            pec_header[3U + written] = (uint8_t)byte_value;
+            written += 1U;
+        }
+    }
+    if (written == 0U) {
+        static constexpr uint8_t fallback_label[6] = {'D', 'E', 'S', 'I', 'G', 'N'};
+        memcpy(pec_header + 3U, fallback_label, sizeof(fallback_label));
+    }
+}
+
+bool write_pes_file(const StitchDesign *design, const char *output_path) {
+    bool succeeded = false;
+    size_t *ordered_chains = nullptr;
+    size_t ordered_chain_count = 0U;
+    size_t *active_blocks = nullptr;
+    uint8_t *brother_colors = nullptr;
+    uint8_t *preview_graphics = nullptr;
+    size_t preview_graphics_size = 0U;
+    ByteBuffer pes_section = {};
+    ByteBuffer stitch_stream = {};
+
+    if (design == nullptr || output_path == nullptr || output_path[0] == '\0' ||
+        design->block_count == 0U || design->chain_count == 0U) {
+        log_format_error("Cannot export empty embroidery design to PES");
+        goto cleanup;
+    }
+
+    size_t ordered_chain_bytes = 0U;
+    if (ckd_mul(&ordered_chain_bytes, design->chain_count, sizeof(size_t))) {
+        goto cleanup;
+    }
+    ordered_chains = (size_t *)calloc(design->chain_count, sizeof(size_t));
+    if (ordered_chains == nullptr) {
+        log_format_error("Failed to allocate PES chain ordering buffer");
+        goto cleanup;
+    }
+    if (!build_grouped_export_chain_order(
+            design,
+            ordered_chains,
+            design->chain_count,
+            &ordered_chain_count
+        ) ||
+        ordered_chain_count == 0U ||
+        ordered_chain_count > design->chain_count) {
+        log_format_error("No drawable stitches to export to PES");
+        goto cleanup;
+    }
+
+    size_t active_block_bytes = 0U;
+    if (ckd_mul(&active_block_bytes, design->block_count, sizeof(size_t))) {
+        goto cleanup;
+    }
+    active_blocks = (size_t *)malloc(active_block_bytes);
+    if (active_blocks == nullptr) {
+        log_format_error("Failed to allocate PES active block list");
+        goto cleanup;
+    }
+
+    size_t exported_block_count = 0U;
+    bool has_export_bounds = false;
+    int64_t screen_min_x = 0LL;
+    int64_t screen_max_x = 0LL;
+    int64_t screen_min_y = 0LL;
+    int64_t screen_max_y = 0LL;
+    size_t previous_seen_block = SIZE_MAX;
+
+    for (size_t order_slot = 0U; order_slot < ordered_chain_count; order_slot += 1U) {
+        const StitchChain chain = design->chains[ordered_chains[order_slot]];
+        expand_bounds_from_chain(
+            design,
+            chain,
+            &has_export_bounds,
+            &screen_min_x,
+            &screen_max_x,
+            &screen_min_y,
+            &screen_max_y
+        );
+        if (chain.color_block_index != previous_seen_block) {
+            if (exported_block_count >= design->block_count ||
+                exported_block_count >= PEC_MAX_COLORS) {
+                log_format_error("PES export supports at most 256 color blocks");
+                goto cleanup;
+            }
+            active_blocks[exported_block_count] = chain.color_block_index;
+            exported_block_count += 1U;
+            previous_seen_block = chain.color_block_index;
+        }
+    }
+
+    const int64_t design_width = screen_max_x - screen_min_x;
+    const int64_t design_height = screen_max_y - screen_min_y;
+    if (!has_export_bounds || exported_block_count == 0U ||
+        design_width < 0LL || design_height < 0LL ||
+        design_width > (int64_t)UINT16_MAX || design_height > (int64_t)UINT16_MAX) {
+        log_format_error("Design dimensions exceed PES format limits");
+        goto cleanup;
+    }
+
+    brother_colors = (uint8_t *)malloc(exported_block_count);
+    if (brother_colors == nullptr) {
+        log_format_error("Failed to allocate Brother palette map");
+        goto cleanup;
+    }
+    for (size_t order_index = 0U; order_index < exported_block_count; order_index += 1U) {
+        const ColorBlock block = design->blocks[active_blocks[order_index]];
+        brother_colors[order_index] = find_nearest_brother_color(block.display_color);
+    }
+
+    if (!build_pes_v1_section(
+            design,
+            ordered_chains,
+            ordered_chain_count,
+            brother_colors,
+            exported_block_count,
+            screen_min_x,
+            screen_max_x,
+            screen_min_y,
+            screen_max_y,
+            &pes_section
+        )) {
+        log_format_error("Failed to build PES v1 container header");
+        goto cleanup;
+    }
+
+    int64_t shift_x = 0LL;
+    int64_t shift_y = 0LL;
+    if (!design->has_manual_center_shift) {
+        shift_x = -((screen_min_x + screen_max_x) / 2LL);
+        shift_y = -((screen_min_y + screen_max_y) / 2LL);
+    }
+
+    int64_t needle_x = 0LL;
+    int64_t needle_y = 0LL;
+    size_t emitted_block_index = SIZE_MAX;
+    uint8_t color_toggle = 0x02U;
+
+    for (size_t order_slot = 0U; order_slot < ordered_chain_count; order_slot += 1U) {
+        const StitchChain chain = design->chains[ordered_chains[order_slot]];
+        bool has_previous_chain_in_block = true;
+        if (emitted_block_index == SIZE_MAX) {
+            has_previous_chain_in_block = false;
+        } else if (chain.color_block_index != emitted_block_index) {
+            const uint8_t color_change[3] = {0xFEU, 0xB0U, color_toggle};
+            if (!byte_buffer_append(&stitch_stream, color_change, sizeof(color_change))) {
+                goto cleanup;
+            }
+            if (color_toggle == 0x02U) {
+                color_toggle = 0x01U;
+            } else {
+                color_toggle = 0x02U;
+            }
+            has_previous_chain_in_block = false;
+        }
+        emitted_block_index = chain.color_block_index;
+
+        if (!emit_pec_chain(
+                design,
+                chain,
+                shift_x,
+                shift_y,
+                &stitch_stream,
+                &needle_x,
+                &needle_y,
+                has_previous_chain_in_block
+            )) {
+            goto cleanup;
+        }
+    }
+
+    const uint8_t pec_end_byte = 0xFFU;
+    if (!byte_buffer_append(&stitch_stream, &pec_end_byte, 1U)) {
+        goto cleanup;
+    }
+
+    size_t graphics_offset = 0U;
+    if (ckd_add(&graphics_offset, (size_t)20U, stitch_stream.byte_count) ||
+        graphics_offset > 0xFFFFFFU) {
+        log_format_error("Exported PEC stitch stream exceeds 24-bit graphics offset limit");
+        goto cleanup;
+    }
+
+    if (!build_pec_preview_graphics(
+            design,
+            ordered_chains,
+            ordered_chain_count,
+            exported_block_count,
+            screen_min_x,
+            screen_max_x,
+            screen_min_y,
+            screen_max_y,
+            &preview_graphics,
+            &preview_graphics_size
+        )) {
+        log_format_error("Failed to generate PEC 48x38 preview thumbnails");
+        goto cleanup;
+    }
+
+    uint8_t pec_header[PEC_HEADER_SIZE] = {};
+    memset(pec_header, ' ', 512U);
+    populate_pec_label_from_path(pec_header, output_path);
+    pec_header[19] = 0x0DU;
+    pec_header[32] = 0xFFU;
+    pec_header[33] = 0x00U;
+    pec_header[34] = (uint8_t)(PEC_GRAPHIC_WIDTH / 8U);
+    pec_header[35] = (uint8_t)PEC_GRAPHIC_HEIGHT;
+    pec_header[48] = (uint8_t)(exported_block_count - 1U);
+    memcpy(pec_header + 49U, brother_colors, exported_block_count);
+
+    /* PEC graphic/stitch sub-header (20 bytes at offset 512..531). */
+    pec_header[512] = 0x00U;
+    pec_header[513] = 0x00U;
+    pec_header[514] = (uint8_t)(graphics_offset & 0xFFU);
+    pec_header[515] = (uint8_t)((graphics_offset >> 8U) & 0xFFU);
+    pec_header[516] = (uint8_t)((graphics_offset >> 16U) & 0xFFU);
+    pec_header[517] = 0x31U;
+    pec_header[518] = 0xFFU;
+    pec_header[519] = 0xF0U;
+    write_uint16_little_endian(pec_header, 520U, (uint16_t)design_width);
+    write_uint16_little_endian(pec_header, 522U, (uint16_t)design_height);
+    write_uint16_little_endian(pec_header, 524U, 0x01E0U);
+    write_uint16_little_endian(pec_header, 526U, 0x01B0U);
+
+    int64_t origin_offset_x = -(screen_min_x + shift_x);
+    int64_t origin_offset_y = -(screen_min_y + shift_y);
+    if (origin_offset_x < -2047LL) {
+        origin_offset_x = -2047LL;
+    } else if (origin_offset_x > 2047LL) {
+        origin_offset_x = 2047LL;
+    }
+    if (origin_offset_y < -2047LL) {
+        origin_offset_y = -2047LL;
+    } else if (origin_offset_y > 2047LL) {
+        origin_offset_y = 2047LL;
+    }
+    const uint32_t encoded_origin_x = (uint32_t)(int32_t)origin_offset_x & 0x0FFFU;
+    const uint32_t encoded_origin_y = (uint32_t)(int32_t)origin_offset_y & 0x0FFFU;
+    pec_header[528] = (uint8_t)(0x90U | ((encoded_origin_x >> 8U) & 0x0FU));
+    pec_header[529] = (uint8_t)(encoded_origin_x & 0xFFU);
+    pec_header[530] = (uint8_t)(0x90U | ((encoded_origin_y >> 8U) & 0x0FU));
+    pec_header[531] = (uint8_t)(encoded_origin_y & 0xFFU);
+
+    const OutputChunk chunks[4] = {
+        {.bytes = pes_section.bytes, .byte_count = pes_section.byte_count},
+        {.bytes = pec_header, .byte_count = sizeof(pec_header)},
+        {.bytes = stitch_stream.bytes, .byte_count = stitch_stream.byte_count},
+        {.bytes = preview_graphics, .byte_count = preview_graphics_size}
+    };
+    succeeded = write_chunks_atomically(output_path, chunks, 4U);
+
+cleanup:
+    free(preview_graphics);
+    free(brother_colors);
+    free(active_blocks);
+    free(ordered_chains);
+    free(stitch_stream.bytes);
+    free(pes_section.bytes);
+    return succeeded;
+}
+
+bool write_embroidery_file(
+    const StitchDesign *design,
+    const char *output_path,
+    EmbroideryFormat format
+) {
+    if (format == FORMAT_PES) {
+        return write_pes_file(design, output_path);
+    }
+    if (format == FORMAT_JEF) {
+        return write_jef_file(design, output_path);
+    }
+    log_format_error("Unsupported export format (only JEF and PES are writable)");
+    return false;
+}
+
+EmbroideryFormat detect_writable_format_from_path(const char *file_path) {
+    if (file_path == nullptr || file_path[0] == '\0') {
+        return FORMAT_UNKNOWN;
+    }
+    const char *file_name = file_path;
+    const char *last_slash = strrchr(file_path, '/');
+    if (last_slash != nullptr) {
+        file_name = last_slash + 1;
+    }
+    const char *last_dot = strrchr(file_name, '.');
+    if (last_dot == nullptr || last_dot[1] == '\0') {
+        return FORMAT_UNKNOWN;
+    }
+    const char *extension = last_dot + 1;
+    if (strings_equal_ignore_case(extension, "jef")) {
+        return FORMAT_JEF;
+    }
+    if (strings_equal_ignore_case(extension, "pes")) {
+        return FORMAT_PES;
+    }
+    return FORMAT_UNKNOWN;
+}
+
+bool resolve_save_path_and_format(
+    const char *input_path,
+    int32_t filter_index,
+    EmbroideryFormat preferred_format,
+    char *output_path,
+    size_t output_capacity,
+    EmbroideryFormat *output_format
+) {
+    if (input_path == nullptr || input_path[0] == '\0' ||
+        output_path == nullptr || output_capacity == 0U || output_format == nullptr) {
+        return false;
+    }
+
+    const EmbroideryFormat explicit_format = detect_writable_format_from_path(input_path);
+    if (explicit_format == FORMAT_JEF || explicit_format == FORMAT_PES) {
+        const int written = snprintf(output_path, output_capacity, "%s", input_path);
+        if (written <= 0 || (size_t)written >= output_capacity) {
+            return false;
+        }
+        *output_format = explicit_format;
+        return true;
+    }
+
+    EmbroideryFormat chosen_format = FORMAT_JEF;
+    if (filter_index == 0) {
+        chosen_format = FORMAT_JEF;
+    } else if (filter_index == 1) {
+        chosen_format = FORMAT_PES;
+    } else if (preferred_format == FORMAT_PES) {
+        chosen_format = FORMAT_PES;
+    }
+
+    size_t copy_length = strlen(input_path);
+    while (copy_length > 0U && input_path[copy_length - 1U] == '.') {
+        copy_length -= 1U;
+    }
+    if (copy_length == 0U || copy_length > (size_t)INT_MAX) {
+        return false;
+    }
+
+    const char *extension = ".jef";
+    if (chosen_format == FORMAT_PES) {
+        extension = ".pes";
+    }
+    const int written = snprintf(
+        output_path,
+        output_capacity,
+        "%.*s%s",
+        (int)copy_length,
+        input_path,
+        extension
+    );
+    if (written <= 0 || (size_t)written >= output_capacity) {
+        return false;
+    }
+    *output_format = chosen_format;
+    return true;
+}
+
+bool filename_has_machine_warning(const char *file_path) {
+    if (file_path == nullptr || file_path[0] == '\0') {
+        return false;
+    }
+    const char *file_name = file_path;
+    const char *last_slash = strrchr(file_path, '/');
+    if (last_slash != nullptr) {
+        file_name = last_slash + 1;
+    }
+    for (size_t index = 0U; file_name[index] != '\0'; index += 1U) {
+        const unsigned char byte_value = (unsigned char)file_name[index];
+        if (byte_value == (unsigned char)' ' || byte_value >= 0x80U) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool build_suffixed_path(
     const char *base_path,
     const char *suffix,
+    const char *extension_with_dot,
     char *output_path,
     size_t output_capacity
 ) {
@@ -1280,10 +2237,11 @@ bool build_suffixed_jef_path(
     const int written = snprintf(
         output_path,
         output_capacity,
-        "%.*s%s.jef",
+        "%.*s%s%s",
         (int)stem_length,
         base_path,
-        suffix
+        suffix,
+        extension_with_dot
     );
     if (written < 0 || (size_t)written >= output_capacity) {
         log_format_error("Output path exceeds maximum length");
@@ -1292,18 +2250,28 @@ bool build_suffixed_jef_path(
     return true;
 }
 
-bool file_already_exists(const char *file_path) {
-    struct stat path_info = {};
-    return stat(file_path, &path_info) == 0;
-}
-
-bool build_unique_suffixed_jef_path(
+bool build_suffixed_jef_path(
     const char *base_path,
     const char *suffix,
     char *output_path,
     size_t output_capacity
 ) {
-    if (!build_suffixed_jef_path(base_path, suffix, output_path, output_capacity)) {
+    return build_suffixed_path(base_path, suffix, ".jef", output_path, output_capacity);
+}
+
+bool file_already_exists(const char *file_path) {
+    struct stat path_info = {};
+    return stat(file_path, &path_info) == 0;
+}
+
+bool build_unique_suffixed_path(
+    const char *base_path,
+    const char *suffix,
+    const char *extension_with_dot,
+    char *output_path,
+    size_t output_capacity
+) {
+    if (!build_suffixed_path(base_path, suffix, extension_with_dot, output_path, output_capacity)) {
         return false;
     }
     if (!file_already_exists(output_path)) {
@@ -1322,7 +2290,13 @@ bool build_unique_suffixed_jef_path(
         if (suffix_written < 0 || (size_t)suffix_written >= sizeof(numbered_suffix)) {
             return false;
         }
-        if (!build_suffixed_jef_path(base_path, numbered_suffix, output_path, output_capacity)) {
+        if (!build_suffixed_path(
+                base_path,
+                numbered_suffix,
+                extension_with_dot,
+                output_path,
+                output_capacity
+            )) {
             return false;
         }
         if (!file_already_exists(output_path)) {
@@ -1330,4 +2304,13 @@ bool build_unique_suffixed_jef_path(
         }
     }
     return false;
+}
+
+bool build_unique_suffixed_jef_path(
+    const char *base_path,
+    const char *suffix,
+    char *output_path,
+    size_t output_capacity
+) {
+    return build_unique_suffixed_path(base_path, suffix, ".jef", output_path, output_capacity);
 }

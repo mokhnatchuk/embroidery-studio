@@ -7,7 +7,10 @@ Runs natively on Wayland and X11 with HiDPI scaling, a fast cached software fram
 ## Features
 
 - **Multi-format import:** `.jef`, `.jef+`, `.pes`, `.pec`, `.dst` (`.jef+` is selectable via `All files` in the system dialog, drag-and-drop, or CLI)
-- **Valid `.jef` export:** standard 79-color JEF thread palette, automatic jump routing, tie-off lock stitches on cut chain boundaries, and atomic file replacement (`fsync` + `rename` in the destination directory)
+- **Full Janome & Brother export (`.jef` and `.pes`):**
+  - `.jef` (Janome): standard 79-color JEF thread palette, automatic jump routing, tie-off lock stitches on cut chain boundaries
+  - `.pes` (Brother): `#PES0001` (`CEmbOne` + `CSewSeg`) with complete `PEC` stitch stream, jumps/trims, 64-color Brother thread palette mapping, and `48×38` 1-bit monochrome LCD preview thumbnails (composite + per-color)
+  - Atomic file writes (`<target>.tmp.<pid>` + `fflush` + `fsync` + `rename` in the destination directory) for safe USB flash drive saving, plus a gentle status-bar note if a saved filename contains Cyrillic characters or spaces
 - **Automatic cross-stitch grid detection:** detects stitch pitch (`1.0–5.0 mm`), grid origin phase, and pass thickness (`1x–6x`)
 - **Three visual stitch modes:**
   - `Thread` (default): zoom-scaled rounded thread capsules with 1px shading (`0.35`, `0.45`, `0.60 mm`)
@@ -28,6 +31,16 @@ Runs natively on Wayland and X11 with HiDPI scaling, a fast cached software fram
   - `Split V` / `Split H`: split large designs vertically or horizontally for multi-hoop stitching
   - `Clone` & `Merge`: clone regions or drop/merge external `.jef`/`.pes`/`.pec`/`.dst` fragments snapped to grid
 - **Standard hoop overlays:** `140x140 mm`, `140x200 mm`, `200x200 mm`, `200x280 mm`, `200x360 mm` with 90° rotation and out-of-hoop warning
+
+## Supported Formats
+
+| Format | Ecosystem | Import | Export | Notes |
+| --- | --- | :---: | :---: | --- |
+| `.jef` | Janome | Yes | Yes | 79-color JEF palette, automatic jumps, cut-boundary lock stitches |
+| `.pes` | Brother / Baby Lock | Yes | Yes | `#PES0001` + `PEC`, jumps/trims, 64-color Brother palette, `48×38` LCD previews |
+| `.jef+` | Janome | Yes | — | Read-only import (`Save` opens `Save As` to export `.jef` or `.pes`) |
+| `.pec` | Brother | Yes | — | Read-only import (`Save` opens `Save As` to export `.jef` or `.pes`) |
+| `.dst` | Tajima (universal) | Yes | — | Read-only import (`Save` opens `Save As` to export `.jef` or `.pes`) |
 
 ## Requirements
 
@@ -87,7 +100,7 @@ embroidery-studio [design.jef]
 | `Draw` (`Draw X`) | Paint new crosses snapped to pitch and pass count (`1x..6x`) |
 | `Strip` | Open repeating ornamental strip builder (`Insert`, `SaveAs`, `SaveJEF`) |
 | `Crop` / `Cut` | Keep only inside box (`Crop`) or cut out inside box (`Cut`) with live preview |
-| `SplV` / `SplH` | Split design into two valid `.jef` files along vertical or horizontal line |
+| `SplV` / `SplH` | Split design into two valid `.jef` or `.pes` files along vertical or horizontal line |
 | `Clon` (`Clone`) | Copy boxed region into a movable grid-snapped fragment |
 | `Pick` | Eyedropper to select active color block from canvas |
 
@@ -113,7 +126,7 @@ embroidery-studio [design.jef]
 | `F` | Fit design to viewport |
 | `Space + Drag` / `Middle Drag` | Pan canvas (`Mouse Wheel` to zoom, or scroll color list over right panel) |
 | `Ctrl+O` / `Ctrl+M` | Open / Merge embroidery file (native dialog) |
-| `Ctrl+S` / `Ctrl+Shift+S` | Save / Save As `.jef` |
+| `Ctrl+S` / `Ctrl+Shift+S` | Save (current `.jef`/`.pes`, or opens `Save As` for read-only/new) / `Save As` (`.jef` / `.pes`) |
 | `Ctrl+Z` / `Ctrl+Shift+Z` (`Ctrl+Y`) | Undo / Redo |
 | `Esc` | Cancel placement, close modal, or clear selection |
 | `Ctrl+Q` | Quit (with unsaved-changes guard) |

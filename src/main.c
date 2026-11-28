@@ -34,6 +34,7 @@ typedef struct {
 } FileDialogRequest;
 
 typedef struct {
+    int32_t filter_index;
     NativeDialogAction action;
     bool failed;
     bool cancelled;
@@ -50,9 +51,23 @@ typedef struct {
     SDL_DialogFileFilter save_file_filters[SAVE_DIALOG_FILTER_COUNT];
     uint32_t dialog_event_type;
     PendingDiscardKind pending_discard;
+    bool dialog_in_flight;
     bool last_title_dirty;
     char last_title_path[MAX_PATH_BUFFER];
 } AppHost;
+
+static void reset_transient_input_state(EditorState *state) {
+    state->space_is_held = false;
+    state->is_panning = false;
+    state->is_dragging_slider = false;
+    state->is_dragging_box = false;
+    state->is_drawing_crosses = false;
+    state->drawing_erases = false;
+    state->draw_stroke_pushed_undo = false;
+    state->strip_is_painting = false;
+    state->strip_is_erasing = false;
+    state->strip_stroke_pushed_undo = false;
+}
 
 static void init_host_dialog_filters(AppHost *host) {
     for (size_t filter_index = 0U; filter_index < OPEN_DIALOG_FILTER_COUNT; filter_index += 1U) {
@@ -71,7 +86,6 @@ static void SDLCALL native_file_dialog_callback(
     const char *const *filelist,
     int filter_index
 ) {
-    (void)filter_index;
     FileDialogRequest *request = (FileDialogRequest *)userdata;
     if (request == nullptr) {
         return;
@@ -79,6 +93,7 @@ static void SDLCALL native_file_dialog_callback(
 
     FileDialogResult *result = (FileDialogResult *)calloc(1U, sizeof(FileDialogResult));
     if (result != nullptr) {
+        result->filter_index = (int32_t)filter_index;
         result->action = request->action;
         if (filelist == nullptr) {
             result->failed = true;
@@ -104,6 +119,21 @@ static void SDLCALL native_file_dialog_callback(
     free(request);
 }
 
+static void build_home_default_path(
+    const char *file_name,
+    char *output_path,
+    size_t output_capacity
+) {
+    const char *home_dir = getenv("HOME");
+    if (home_dir != nullptr && home_dir[0] != '\0') {
+        const int written = snprintf(output_path, output_capacity, "%s/%s", home_dir, file_name);
+        if (written > 0 && (size_t)written < output_capacity) {
+            return;
+        }
+    }
+    (void)snprintf(output_path, output_capacity, "%s", file_name);
+}
+
 static void build_default_dialog_location(
     const EditorState *state,
     bool for_save,
@@ -113,11 +143,32 @@ static void build_default_dialog_location(
 ) {
     output_path[0] = '\0';
     if (for_save) {
-        const char *base_path = "untitled.jef";
+        char fallback_base[MAX_PATH_BUFFER] = {};
+        const char *base_path = nullptr;
+        const char *extension = ".jef";
+        const char *effective_suffix = save_suffix;
+
         if (state->has_file_path) {
             base_path = state->current_file_path;
+            const EmbroideryFormat writable_fmt =
+                detect_writable_format_from_path(state->current_file_path);
+            if (writable_fmt == FORMAT_PES) {
+                extension = ".pes";
+            } else if (writable_fmt == FORMAT_UNKNOWN && strcmp(save_suffix, "_edited") == 0) {
+                /* Converting from read-only format (.jef+, .pec, .dst): suggest clean <stem>.jef. */
+                effective_suffix = "";
+            }
+        } else {
+            const char *default_name = "untitled.jef";
+            if (strcmp(save_suffix, "_strip") == 0) {
+                default_name = "strip.jef";
+            }
+            build_home_default_path(default_name, fallback_base, sizeof(fallback_base));
+            base_path = fallback_base;
+            effective_suffix = "";
         }
-        if (build_unique_suffixed_jef_path(base_path, save_suffix, output_path, output_capacity)) {
+
+        if (build_unique_suffixed_path(base_path, effective_suffix, extension, output_path, output_capacity)) {
             return;
         }
     }
@@ -143,6 +194,10 @@ static void launch_native_file_dialog(AppHost *host, EditorState *state, NativeD
         set_status_message(state, "System file dialog unavailable; use Drag & Drop or CLI");
         return;
     }
+    if (host->dialog_in_flight) {
+        set_status_message(state, "System file dialog is already open");
+        return;
+    }
 
     FileDialogRequest *request = (FileDialogRequest *)calloc(1U, sizeof(FileDialogRequest));
     if (request == nullptr) {
@@ -151,6 +206,8 @@ static void launch_native_file_dialog(AppHost *host, EditorState *state, NativeD
     }
     request->action = action;
     request->user_event_type = host->dialog_event_type;
+    reset_transient_input_state(state);
+    host->dialog_in_flight = true;
 
     char default_location[MAX_PATH_BUFFER] = {};
     const char *location_arg = nullptr;
@@ -191,17 +248,30 @@ static void launch_native_file_dialog(AppHost *host, EditorState *state, NativeD
     set_status_message(state, "Waiting for system save dialog...");
 }
 
-static bool ensure_jef_extension(const char *input_path, char *output_path, size_t output_capacity) {
-    const size_t input_len = strlen(input_path);
-    const bool has_jef =
-        input_len >= 4U && strings_equal_ignore_case(input_path + (input_len - 4U), ".jef");
-    int written = 0;
-    if (has_jef) {
-        written = snprintf(output_path, output_capacity, "%s", input_path);
+static void set_saved_status_message(
+    EditorState *state,
+    const char *prefix,
+    const char *saved_path
+) {
+    char message[256] = {};
+    if (filename_has_machine_warning(saved_path)) {
+        (void)snprintf(
+            message,
+            sizeof(message),
+            "%s %.72s (Note: ASCII without spaces best for USB)",
+            prefix,
+            basename_of_path(saved_path)
+        );
     } else {
-        written = snprintf(output_path, output_capacity, "%s.jef", input_path);
+        (void)snprintf(
+            message,
+            sizeof(message),
+            "%s %.120s",
+            prefix,
+            basename_of_path(saved_path)
+        );
     }
-    return written > 0 && (size_t)written < output_capacity;
+    set_status_message(state, message);
 }
 
 static void sync_window_title(AppHost *host, const EditorState *state) {
@@ -222,7 +292,7 @@ static void sync_window_title(AppHost *host, const EditorState *state) {
             (void)snprintf(title, sizeof(title), "Embroidery Studio - %.180s", basename_of_path(current_path));
         }
     } else if (state->is_dirty) {
-        (void)snprintf(title, sizeof(title), "Embroidery Studio - *untitled.jef");
+        (void)snprintf(title, sizeof(title), "Embroidery Studio - *untitled");
     } else {
         (void)snprintf(title, sizeof(title), "Embroidery Studio");
     }
@@ -354,9 +424,14 @@ static bool load_dropped_file_as_merge_fragment(
 }
 
 static void save_current_design(AppHost *host, EditorState *state) {
-    const char *base_path = "untitled.jef";
+    if (state->design.chain_count == 0U) {
+        set_status_message(state, "Nothing to save");
+        return;
+    }
+
+    EmbroideryFormat writable_format = FORMAT_UNKNOWN;
     if (state->has_file_path) {
-        base_path = state->current_file_path;
+        writable_format = detect_writable_format_from_path(state->current_file_path);
     }
 
     if (state->has_box_selection &&
@@ -373,45 +448,76 @@ static void save_current_design(AppHost *host, EditorState *state) {
             set_status_message(state, "Split produces an empty half; adjust line");
             return;
         }
+
+        EmbroideryFormat split_format = FORMAT_JEF;
+        const char *split_extension = ".jef";
+        if (writable_format == FORMAT_PES) {
+            split_format = FORMAT_PES;
+            split_extension = ".pes";
+        }
+        char fallback_base[MAX_PATH_BUFFER] = {};
+        const char *base_path = state->current_file_path;
+        if (!state->has_file_path) {
+            build_home_default_path("untitled.jef", fallback_base, sizeof(fallback_base));
+            base_path = fallback_base;
+        }
+
         char part_one_path[MAX_PATH_BUFFER] = {};
         char part_two_path[MAX_PATH_BUFFER] = {};
-        if (!build_unique_suffixed_jef_path(base_path, "_part1", part_one_path, sizeof(part_one_path)) ||
-            !build_unique_suffixed_jef_path(base_path, "_part2", part_two_path, sizeof(part_two_path))) {
+        if (!build_unique_suffixed_path(base_path, "_part1", split_extension, part_one_path, sizeof(part_one_path)) ||
+            !build_unique_suffixed_path(base_path, "_part2", split_extension, part_two_path, sizeof(part_two_path))) {
             free_stitch_design(&part_one);
             free_stitch_design(&part_two);
             set_status_message(state, "Output path error");
             return;
         }
-        const bool first_saved = write_jef_file(&part_one, part_one_path);
-        const bool second_saved = write_jef_file(&part_two, part_two_path);
+        const bool first_saved = write_embroidery_file(&part_one, part_one_path, split_format);
+        const bool second_saved = write_embroidery_file(&part_two, part_two_path, split_format);
         free_stitch_design(&part_one);
         free_stitch_design(&part_two);
         if (first_saved && second_saved) {
             state->is_dirty = false;
             clear_pending_discard(host);
             char message[256] = {};
-            (void)snprintf(message, sizeof(message), "Saved %.60s & %.60s", basename_of_path(part_one_path), basename_of_path(part_two_path));
+            if (filename_has_machine_warning(part_one_path) ||
+                filename_has_machine_warning(part_two_path)) {
+                (void)snprintf(
+                    message,
+                    sizeof(message),
+                    "Saved %.40s & %.40s (Note: ASCII without spaces best for USB)",
+                    basename_of_path(part_one_path),
+                    basename_of_path(part_two_path)
+                );
+            } else {
+                (void)snprintf(
+                    message,
+                    sizeof(message),
+                    "Saved %.60s & %.60s",
+                    basename_of_path(part_one_path),
+                    basename_of_path(part_two_path)
+                );
+            }
             set_status_message(state, message);
         } else {
-            set_status_message(state, "Failed to export split JEF parts");
+            set_status_message(state, "Failed to export split embroidery parts");
         }
         return;
     }
 
-    char output_path[MAX_PATH_BUFFER] = {};
-    if (!build_unique_suffixed_jef_path(base_path, "_edited", output_path, sizeof(output_path))) {
-        set_status_message(state, "Output path error");
+    /* Save directly into current writable format (.jef or .pes); otherwise open SaveAs dialog. */
+    if (!state->has_file_path ||
+        (writable_format != FORMAT_JEF && writable_format != FORMAT_PES)) {
+        launch_native_file_dialog(host, state, DIALOG_ACTION_SAVE_AS);
         return;
     }
-    if (!write_jef_file(&state->design, output_path)) {
-        set_status_message(state, "Failed to save JEF (design may be empty)");
+
+    if (!write_embroidery_file(&state->design, state->current_file_path, writable_format)) {
+        set_status_message(state, "Failed to save embroidery file");
         return;
     }
     state->is_dirty = false;
     clear_pending_discard(host);
-    char message[256] = {};
-    (void)snprintf(message, sizeof(message), "Saved %.120s", basename_of_path(output_path));
-    set_status_message(state, message);
+    set_saved_status_message(state, "Saved", state->current_file_path);
 }
 
 static void handle_native_dialog_result(
@@ -421,6 +527,14 @@ static void handle_native_dialog_result(
     int32_t canvas_width,
     int32_t canvas_height
 ) {
+    host->dialog_in_flight = false;
+    reset_transient_input_state(state);
+    if (host->window != nullptr) {
+        (void)SDL_RaiseWindow(host->window);
+    }
+    invalidate_stitch_layer_cache(&state->stitch_cache);
+    state->needs_redraw = true;
+
     if (result == nullptr) {
         return;
     }
@@ -442,38 +556,56 @@ static void handle_native_dialog_result(
         return;
     }
 
+    EmbroideryFormat preferred_format = FORMAT_JEF;
+    if (state->has_file_path &&
+        detect_writable_format_from_path(state->current_file_path) == FORMAT_PES) {
+        preferred_format = FORMAT_PES;
+    }
+
     if (result->action == DIALOG_ACTION_OPEN) {
         (void)load_design_into_editor(host, state, result->path, canvas_width, canvas_height);
     } else if (result->action == DIALOG_ACTION_MERGE) {
         (void)load_dropped_file_as_merge_fragment(state, result->path, canvas_width, canvas_height);
     } else if (result->action == DIALOG_ACTION_SAVE_AS) {
         char final_path[MAX_PATH_BUFFER] = {};
-        if (!ensure_jef_extension(result->path, final_path, sizeof(final_path))) {
-            set_status_message(state, "Output path too long");
-        } else if (!write_jef_file(&state->design, final_path)) {
-            set_status_message(state, "Failed to write JEF file");
+        EmbroideryFormat chosen_format = FORMAT_JEF;
+        if (!resolve_save_path_and_format(
+                result->path,
+                result->filter_index,
+                preferred_format,
+                final_path,
+                sizeof(final_path),
+                &chosen_format
+            )) {
+            set_status_message(state, "Output path too long or invalid");
+        } else if (!write_embroidery_file(&state->design, final_path, chosen_format)) {
+            set_status_message(state, "Failed to write embroidery file");
         } else {
             (void)snprintf(state->current_file_path, sizeof(state->current_file_path), "%s", final_path);
             state->has_file_path = true;
             state->is_dirty = false;
             clear_pending_discard(host);
-            char message[256] = {};
-            (void)snprintf(message, sizeof(message), "Saved %.120s", basename_of_path(final_path));
-            set_status_message(state, message);
+            set_saved_status_message(state, "Saved", final_path);
         }
     } else if (result->action == DIALOG_ACTION_STRIP_SAVE_AS) {
         char final_path[MAX_PATH_BUFFER] = {};
+        EmbroideryFormat chosen_format = FORMAT_JEF;
         StitchDesign strip_design = {};
-        if (!ensure_jef_extension(result->path, final_path, sizeof(final_path))) {
-            set_status_message(state, "Output path too long");
+        if (!resolve_save_path_and_format(
+                result->path,
+                result->filter_index,
+                preferred_format,
+                final_path,
+                sizeof(final_path),
+                &chosen_format
+            )) {
+            set_status_message(state, "Output path too long or invalid");
         } else if (!build_strip_design(&state->strip_pattern, &strip_design) || strip_design.chain_count == 0U) {
             set_status_message(state, "Strip is empty; paint crosses first");
-        } else if (!write_jef_file(&strip_design, final_path)) {
-            set_status_message(state, "Failed to save strip JEF");
+        } else if (!write_embroidery_file(&strip_design, final_path, chosen_format)) {
+            set_status_message(state, "Failed to save strip file");
         } else {
-            char message[256] = {};
-            (void)snprintf(message, sizeof(message), "Saved strip %.120s", basename_of_path(final_path));
-            set_status_message(state, message);
+            set_saved_status_message(state, "Saved strip", final_path);
         }
         free_stitch_design(&strip_design);
     }
@@ -1162,16 +1294,16 @@ static void handle_strip_command(
                 set_status_message(state, "Strip is empty; paint crosses before saving");
                 break;
             }
-            const char *base_path = "strip.jef";
-            if (state->has_file_path) {
-                base_path = state->current_file_path;
+            char fallback_base[MAX_PATH_BUFFER] = {};
+            const char *base_path = state->current_file_path;
+            if (!state->has_file_path) {
+                build_home_default_path("strip.jef", fallback_base, sizeof(fallback_base));
+                base_path = fallback_base;
             }
             char output_path[MAX_PATH_BUFFER] = {};
             if (build_unique_suffixed_jef_path(base_path, "_strip", output_path, sizeof(output_path)) &&
                 write_jef_file(&generated, output_path)) {
-                char message[256] = {};
-                (void)snprintf(message, sizeof(message), "Saved strip %.120s", basename_of_path(output_path));
-                set_status_message(state, message);
+                set_saved_status_message(state, "Saved strip", output_path);
             } else {
                 set_status_message(state, "Failed to save strip JEF");
             }
@@ -2482,6 +2614,21 @@ int main(int argument_count, char **argument_values) {
                     }
                     case SDL_EVENT_WINDOW_EXPOSED:
                         invalidate_stitch_layer_cache(&state.stitch_cache);
+                        state.needs_redraw = true;
+                        break;
+                    case SDL_EVENT_WINDOW_FOCUS_LOST:
+                        reset_transient_input_state(&state);
+                        clear_hover_preview(&state);
+                        state.needs_redraw = true;
+                        break;
+                    case SDL_EVENT_WINDOW_FOCUS_GAINED:
+                        reset_transient_input_state(&state);
+                        sync_host_ui_scale(&host, &state);
+                        invalidate_stitch_layer_cache(&state.stitch_cache);
+                        state.needs_redraw = true;
+                        break;
+                    case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+                        clear_hover_preview(&state);
                         state.needs_redraw = true;
                         break;
                     case SDL_EVENT_DROP_FILE:

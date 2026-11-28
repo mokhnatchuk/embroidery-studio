@@ -2113,11 +2113,14 @@ static bool test_sdl_dialog_file_filters(void) {
         return false;
     }
     if (!assert_condition(
-            strcmp(save_dialog_filters[0].name, "JEF embroidery") == 0 &&
+            SAVE_DIALOG_FILTER_COUNT == 3U &&
+            strcmp(save_dialog_filters[0].name, "Janome JEF") == 0 &&
             strcmp(save_dialog_filters[0].pattern, "jef") == 0 &&
-            strcmp(save_dialog_filters[1].name, "All files") == 0 &&
-            strcmp(save_dialog_filters[1].pattern, "*") == 0,
-            "save dialog filters match expected JEF embroidery + All files specs"
+            strcmp(save_dialog_filters[1].name, "Brother PES") == 0 &&
+            strcmp(save_dialog_filters[1].pattern, "pes") == 0 &&
+            strcmp(save_dialog_filters[2].name, "All files") == 0 &&
+            strcmp(save_dialog_filters[2].pattern, "*") == 0,
+            "save dialog filters match expected Janome JEF + Brother PES + All files specs"
         )) {
         return false;
     }
@@ -2146,6 +2149,244 @@ static bool test_sdl_dialog_file_filters(void) {
     return true;
 }
 
+static size_t count_set_bits_in_bytes(const uint8_t *bytes, size_t byte_count) {
+    size_t set_bits = 0U;
+    for (size_t byte_index = 0U; byte_index < byte_count; byte_index += 1U) {
+        uint8_t value = bytes[byte_index];
+        while (value != 0U) {
+            set_bits += (size_t)(value & 1U);
+            value >>= 1U;
+        }
+    }
+    return set_bits;
+}
+
+static bool test_pes_export_and_save_helpers(void) {
+    bool passed = false;
+    StitchDesign source = {};
+    StitchDesign reloaded = {};
+    uint8_t *raw_pes = nullptr;
+    size_t raw_pes_size = 0U;
+    const char *pes_path = "/tmp/embroidery_test_roundtrip.pes";
+
+    init_stitch_design(&source);
+    size_t red_block = 0U;
+    size_t blue_block = 0U;
+    size_t green_block = 0U;
+    if (!design_append_block(&source, janome_palette[10], 10U, true, &red_block) ||
+        !design_append_block(&source, janome_palette[12], 12U, true, &blue_block) ||
+        !design_append_block(&source, janome_palette[6], 6U, true, &green_block)) {
+        goto cleanup;
+    }
+
+    /* Block 0 (red): two disconnected chains with short & long (>63) stitches to test jump/trim + 2-byte stitch. */
+    const size_t chain0_offset = source.point_count;
+    if (!design_append_point(&source, -120, -80) ||
+        !design_append_point(&source, -100, -60) ||
+        !design_append_point(&source, -20, -60) ||
+        !design_append_point(&source, -20, -40) ||
+        !design_append_chain(&source, chain0_offset, 4U, red_block, false, true)) {
+        goto cleanup;
+    }
+    const size_t chain1_offset = source.point_count;
+    if (!design_append_point(&source, 60, -80) ||
+        !design_append_point(&source, 80, -60) ||
+        !design_append_point(&source, 100, -80) ||
+        !design_append_chain(&source, chain1_offset, 3U, red_block, true, false)) {
+        goto cleanup;
+    }
+
+    /* Block 1 (blue): cross motif. */
+    const size_t chain2_offset = source.point_count;
+    if (!design_append_point(&source, -40, 20) ||
+        !design_append_point(&source, -20, 40) ||
+        !design_append_point(&source, -40, 40) ||
+        !design_append_point(&source, -20, 20) ||
+        !design_append_chain(&source, chain2_offset, 4U, blue_block, false, false)) {
+        goto cleanup;
+    }
+
+    /* Block 2 (green): exercises alternating 0xFE 0xB0 0x02 / 0x01 color change bytes. */
+    const size_t chain3_offset = source.point_count;
+    if (!design_append_point(&source, 80, 60) ||
+        !design_append_point(&source, 120, 100) ||
+        !design_append_point(&source, 120, 60) ||
+        !design_append_chain(&source, chain3_offset, 3U, green_block, false, false)) {
+        goto cleanup;
+    }
+    recompute_design_bounds(&source);
+
+    const DesignStats source_stats = compute_design_stats(&source);
+    const int32_t source_width = source.maximum_x - source.minimum_x;
+    const int32_t source_height = source.maximum_y - source.minimum_y;
+
+    if (!assert_condition(write_pes_file(&source, pes_path), "write_pes_file succeeds atomically")) {
+        goto cleanup;
+    }
+    if (!assert_condition(read_binary_file(pes_path, &raw_pes, &raw_pes_size), "read exported PES binary")) {
+        goto cleanup;
+    }
+    if (!assert_condition(
+            raw_pes_size > 600U && memcmp(raw_pes, "#PES0001", 8U) == 0,
+            "exported PES starts with #PES0001 header"
+        )) {
+        goto cleanup;
+    }
+
+    const uint32_t pec_offset = read_uint32_little_endian(raw_pes, 8U);
+    if (!assert_condition(
+            pec_offset > 22U && (size_t)pec_offset + PEC_HEADER_SIZE < raw_pes_size,
+            "PES pec_offset points cleanly to PEC section after CEmbOne/CSewSeg"
+        )) {
+        goto cleanup;
+    }
+    const uint8_t *pec = raw_pes + pec_offset;
+    if (!assert_condition(
+            memcmp(pec, "LA:", 3U) == 0 &&
+            pec[19] == 0x0DU &&
+            pec[32] == 0xFFU && pec[33] == 0x00U &&
+            pec[34] == 0x06U && pec[35] == 0x26U &&
+            pec[48] == 2U &&
+            pec[517] == 0x31U && pec[518] == 0xFFU && pec[519] == 0xF0U,
+            "PEC header markers, 48x38 graphic metadata, and color count match spec"
+        )) {
+        goto cleanup;
+    }
+
+    const uint32_t pec_width = (uint32_t)pec[520] | ((uint32_t)pec[521] << 8U);
+    const uint32_t pec_height = (uint32_t)pec[522] | ((uint32_t)pec[523] << 8U);
+    if (!assert_condition(
+            pec_width == (uint32_t)source_width && pec_height == (uint32_t)source_height,
+            "PEC header width/height match design bounding box"
+        )) {
+        goto cleanup;
+    }
+
+    const uint32_t graphics_offset =
+        (uint32_t)pec[514] | ((uint32_t)pec[515] << 8U) | ((uint32_t)pec[516] << 16U);
+    const size_t graphics_start = (size_t)pec_offset + 512U + (size_t)graphics_offset;
+    const size_t expected_graphics_bytes = (1U + 3U) * PEC_GRAPHIC_BYTES;
+    if (!assert_condition(
+            graphics_start > (size_t)pec_offset + PEC_HEADER_SIZE &&
+            graphics_start < raw_pes_size &&
+            raw_pes[graphics_start - 1U] == 0xFFU &&
+            raw_pes_size - graphics_start == expected_graphics_bytes,
+            "PEC graphics_offset aligns with 0xFF end marker and 4x228-byte 48x38 thumbnails"
+        )) {
+        goto cleanup;
+    }
+    for (size_t thumb_index = 0U; thumb_index < 4U; thumb_index += 1U) {
+        const size_t lit_bits =
+            count_set_bits_in_bytes(raw_pes + graphics_start + thumb_index * PEC_GRAPHIC_BYTES, PEC_GRAPHIC_BYTES);
+        if (!assert_condition(lit_bits > 0U, "PEC 48x38 composite and per-color previews are rasterized")) {
+            goto cleanup;
+        }
+    }
+
+    /* Round-trip reload via parse_pes_design / load_embroidery_file. */
+    if (!assert_condition(load_embroidery_file(pes_path, &reloaded), "reload exported PES via load_embroidery_file")) {
+        goto cleanup;
+    }
+    const DesignStats reloaded_stats = compute_design_stats(&reloaded);
+    const int32_t reloaded_width = reloaded.maximum_x - reloaded.minimum_x;
+    const int32_t reloaded_height = reloaded.maximum_y - reloaded.minimum_y;
+    if (!assert_condition(
+            reloaded.has_bounds &&
+            reloaded.block_count == 3U &&
+            reloaded_stats.color_count == 3U &&
+            reloaded_stats.stitch_count == source_stats.stitch_count &&
+            reloaded_width == source_width &&
+            reloaded_height == source_height,
+            "PES round-trip preserves exact bounds, stitch count, and color blocks"
+        )) {
+        goto cleanup;
+    }
+
+    const uint8_t expected_brother[3] = {
+        find_nearest_brother_color(janome_palette[10]),
+        find_nearest_brother_color(janome_palette[12]),
+        find_nearest_brother_color(janome_palette[6])
+    };
+    for (size_t block_index = 0U; block_index < 3U; block_index += 1U) {
+        const RgbColor expected_rgb = brother_palette[expected_brother[block_index]];
+        const RgbColor actual_rgb = reloaded.blocks[block_index].display_color;
+        if (!assert_condition(
+                pec[49U + block_index] == expected_brother[block_index] &&
+                actual_rgb.red == expected_rgb.red &&
+                actual_rgb.green == expected_rgb.green &&
+                actual_rgb.blue == expected_rgb.blue,
+                "PES round-trip preserves Brother palette color mapping"
+            )) {
+            goto cleanup;
+        }
+    }
+
+    /* Verify Save/SaveAs format resolution and USB machine filename warnings. */
+    if (!assert_condition(
+            detect_writable_format_from_path("/a/b/design.jef") == FORMAT_JEF &&
+            detect_writable_format_from_path("/a/b/design.PES") == FORMAT_PES &&
+            detect_writable_format_from_path("/a/b/design.jef+") == FORMAT_UNKNOWN &&
+            detect_writable_format_from_path("/a/b/design.pec") == FORMAT_UNKNOWN &&
+            detect_writable_format_from_path("/a/b/design.dst") == FORMAT_UNKNOWN,
+            "detect_writable_format_from_path allows only .jef/.pes and marks .jef+/.pec/.dst read-only"
+        )) {
+        goto cleanup;
+    }
+
+    char resolved_path[MAX_PATH_BUFFER] = {};
+    EmbroideryFormat resolved_format = FORMAT_UNKNOWN;
+    if (!assert_condition(
+            resolve_save_path_and_format("/tmp/dir.v1/pattern", 1, FORMAT_JEF, resolved_path, sizeof(resolved_path), &resolved_format) &&
+            resolved_format == FORMAT_PES &&
+            strcmp(resolved_path, "/tmp/dir.v1/pattern.pes") == 0,
+            "SaveAs auto-appends .pes for filter index 1 even when parent dir contains dot"
+        )) {
+        goto cleanup;
+    }
+    if (!assert_condition(
+            resolve_save_path_and_format("/tmp/pattern.", 0, FORMAT_PES, resolved_path, sizeof(resolved_path), &resolved_format) &&
+            resolved_format == FORMAT_JEF &&
+            strcmp(resolved_path, "/tmp/pattern.jef") == 0,
+            "SaveAs strips trailing dot and applies selected .jef filter"
+        )) {
+        goto cleanup;
+    }
+    if (!assert_condition(
+            resolve_save_path_and_format("/tmp/pattern.pes", 0, FORMAT_JEF, resolved_path, sizeof(resolved_path), &resolved_format) &&
+            resolved_format == FORMAT_PES &&
+            strcmp(resolved_path, "/tmp/pattern.pes") == 0,
+            "SaveAs respects explicit .pes extension regardless of filter index"
+        )) {
+        goto cleanup;
+    }
+    if (!assert_condition(
+            resolve_save_path_and_format("/tmp/pattern", -1, FORMAT_PES, resolved_path, sizeof(resolved_path), &resolved_format) &&
+            resolved_format == FORMAT_PES &&
+            strcmp(resolved_path, "/tmp/pattern.pes") == 0,
+            "SaveAs falls back to preferred format when portal reports filter_index=-1"
+        )) {
+        goto cleanup;
+    }
+    if (!assert_condition(
+            !filename_has_machine_warning("/tmp/Кирилиця/flower_01.pes") &&
+            filename_has_machine_warning("/tmp/flower 01.pes") &&
+            filename_has_machine_warning("/tmp/Вишиванка.jef"),
+            "filename_has_machine_warning flags Cyrillic or spaces in basename only"
+        )) {
+        goto cleanup;
+    }
+
+    printf("[PASS] PES v1 export round-trip (geometry, 3 colors, 4x 48x38 previews) & Save/SaveAs helpers\n");
+    passed = true;
+
+cleanup:
+    free(raw_pes);
+    free_stitch_design(&reloaded);
+    free_stitch_design(&source);
+    (void)remove(pes_path);
+    return passed;
+}
+
 int main(void) {
     if (!test_invalid_and_corrupt_inputs()) {
         return EXIT_FAILURE;
@@ -2172,6 +2413,9 @@ int main(void) {
         return EXIT_FAILURE;
     }
     if (!test_sdl_dialog_file_filters()) {
+        return EXIT_FAILURE;
+    }
+    if (!test_pes_export_and_save_helpers()) {
         return EXIT_FAILURE;
     }
     if (!test_optional_real_directory()) {
