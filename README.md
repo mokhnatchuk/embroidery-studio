@@ -25,8 +25,9 @@ Runs natively on Wayland and X11 with HiDPI scaling, a fast cached software fram
 - **Cross-stitch editing tools:**
   - `Sel Elem`: connected-component or marquee-area selection, live mouse drag (grid-snapped by default, `Alt`/`Ctrl` for free `0.1 mm` shift, `Shift` for axis lock), arrow-key precision nudge, recolor, and locked delete
   - `Sel X`: single-cross click or rectangle area selection, live mouse drag of selected crosses, arrow-key nudge, and locked deletion
-  - `Draw X`: click-and-drag or click-by-click cross painting matched to the active cross profile (`1x–8x`, `Top:\`/`/`, `Edge`/`Center`/`Layered`); automatically merges adjacent same-color crosses into one continuous trim-free chain with lock stitches only at the start and end of each contiguous group
-  - `Strip`: built-in repeating border/strip pattern designer (`Insert` onto canvas or export directly to `.jef`/`.pes`)
+  - `Draw X`: click-and-drag or click-by-click cross painting matched to the active cross profile (`1x–8x`, `Top:\`/`/`, `Edge`/`Center`/`Layered`); automatically merges adjacent same-color crosses into one continuous **Danish-method** chain (row/column sweeps of all bottom diagonals first, then top diagonals back, with orthogonal grid-edge steps only and outer tie-in/tie-off locks)
+  - `Strip`: built-in repeating border/strip pattern designer using optimal **Danish-method** row/column cross routing (`Insert` onto canvas or export directly to `.jef`/`.pes`)
+  - `Optimize Route` (`O`): re-routes selected cross-stitch areas (or the entire design when nothing is selected) into clean Danish-method chains with zero inter-cross jumps/trims while preserving backstitch/non-cross elements and full Undo/Redo
   - `Crop` & `Cut`: exact midpoint + atomic cross-cluster cropping and cutout with live dimmed preview
   - `Split V` / `Split H`: split large designs vertically or horizontally for multi-hoop stitching
   - `Clone` & `Merge`: clone regions or drop/merge external `.jef`/`.pes`/`.pec`/`.dst` fragments snapped to grid (hold `Alt`/`Ctrl` for free placement)
@@ -118,6 +119,7 @@ embroidery-studio [design.jef]
 | `K` | Cycle thread thickness (`0.35` → `0.45` → `0.60 mm`) |
 | `P` | Cycle cross pass count (`1x`..`8x`) |
 | `X` / `D` | Toggle top diagonal (`\` vs `/`) / cycle cross style (`Edge` → `Center` → `Layered`) |
+| `O` | Optimize cross-stitch route into Danish method (selected area or whole design) |
 | `[` / `]` | Decrease / increase grid pitch (`0.1 mm`) |
 | `1` / `2` / `3` | `Sel Elem` / `Sel X` / `Draw X` |
 | `4` / `5` | `Crop` / `Cut` |

@@ -1488,6 +1488,59 @@ static void execute_toolbar_command(
                 set_status_message(state, message);
             }
             break;
+        case COMMAND_OPTIMIZE_CROSS_ROUTE:
+            if (state->design.chain_count == 0U) {
+                set_status_message(state, "Load or draw crosses before optimizing route");
+                break;
+            }
+            {
+                StitchDesign optimized = {};
+                RouteOptimizeReport report = {};
+                const uint8_t *mask_ptr = nullptr;
+                size_t mask_len = 0U;
+                if (state->selected_segment_count > 0U && state->selection_mask != nullptr) {
+                    mask_ptr = state->selection_mask;
+                    mask_len = state->selection_mask_length;
+                }
+                if (!optimize_masked_cross_routing(
+                        &state->design,
+                        state->grid,
+                        mask_ptr,
+                        mask_len,
+                        &optimized,
+                        &report
+                    )) {
+                    set_status_message(state, "No complete crosses matched grid for route optimization");
+                    break;
+                }
+                free_stitch_design(&state->design);
+                state->design = optimized;
+                clear_pending_discard(host);
+                editor_mark_design_changed(state, true);
+                (void)history_push(&state->history, &state->design);
+                clear_segment_selection(state);
+                clear_hover_preview(state);
+                clear_live_preview(state);
+                if (state->active_color_block_index >= state->design.block_count &&
+                    state->design.block_count > 0U) {
+                    state->active_color_block_index = state->design.block_count - 1U;
+                }
+                char message[192] = {};
+                (void)snprintf(
+                    message,
+                    sizeof(message),
+                    "Danish route (%zu X): chains %zu->%zu, jumps %zu->%zu, stitches %zu->%zu",
+                    report.optimized_cross_count,
+                    report.chains_before,
+                    report.chains_after,
+                    report.jumps_before,
+                    report.jumps_after,
+                    report.stitches_before,
+                    report.stitches_after
+                );
+                set_status_message(state, message);
+            }
+            break;
         case COMMAND_CYCLE_VIEW_MODE:
             if (state->view_mode == VIEW_MODE_THREAD) {
                 state->view_mode = VIEW_MODE_BLOCKS;
@@ -3203,6 +3256,9 @@ static void handle_key_down(
             break;
         case SDLK_D:
             execute_toolbar_command(host, state, COMMAND_CYCLE_CROSS_STYLE, canvas_width, canvas_height);
+            break;
+        case SDLK_O:
+            execute_toolbar_command(host, state, COMMAND_OPTIMIZE_CROSS_ROUTE, canvas_width, canvas_height);
             break;
         case SDLK_LEFTBRACKET:
             execute_toolbar_command(host, state, COMMAND_PITCH_DECREASE, canvas_width, canvas_height);

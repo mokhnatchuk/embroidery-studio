@@ -34,6 +34,17 @@ typedef struct {
     bool density_warning;
 } ScaleDesignReport;
 
+typedef struct {
+    size_t optimized_cross_count;
+    size_t chains_before;
+    size_t chains_after;
+    size_t stitches_before;
+    size_t stitches_after;
+    size_t jumps_before;
+    size_t jumps_after;
+    size_t preserved_non_cross_chains;
+} RouteOptimizeReport;
+
 CrossGridInfo detect_cross_stitch_grid(const StitchDesign *design);
 bool detect_cross_profile_at_point(
     const StitchDesign *design,
@@ -259,6 +270,14 @@ bool draw_single_cross_into_design(
     int32_t cell_column,
     int32_t cell_row,
     size_t color_block_index
+);
+bool optimize_masked_cross_routing(
+    const StitchDesign *source,
+    CrossGridInfo grid,
+    const uint8_t *segment_mask,
+    size_t mask_length,
+    StitchDesign *result,
+    RouteOptimizeReport *report_out
 );
 bool build_strip_design(const StripPattern *pattern, StitchDesign *result);
 bool insert_design_fragment(

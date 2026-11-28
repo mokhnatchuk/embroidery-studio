@@ -3390,6 +3390,526 @@ cleanup:
     return passed;
 }
 
+/* Verify Danish routing invariants on a single-chain pure cross design (1xN, Mx1, or NxM). */
+static bool verify_danish_chain_geometry(
+    const StitchDesign *design,
+    CrossGridInfo profile,
+    size_t expected_cells,
+    bool expect_horizontal_edges_only,
+    bool expect_vertical_edges_only,
+    bool check_all_bottom_before_top_global,
+    size_t *diagonal_count_out,
+    size_t *orthogonal_edge_count_out
+) {
+    if (design == nullptr || design->chain_count != 1U) {
+        return false;
+    }
+    if (!verify_scaled_chain_stitch_safety(design, true)) {
+        return false;
+    }
+
+    const StitchChain chain = design->chains[0];
+    if (chain.point_count < 8U || !chain.start_was_cut || !chain.end_was_cut) {
+        return false;
+    }
+    const StitchPoint *pts = &design->points[chain.point_offset];
+    const size_t body_start = 3U;
+    const size_t body_end = chain.point_count - 3U;
+    const int32_t pitch = profile.cross_pitch_units;
+    uint8_t top_slope = 2U;
+    uint8_t bottom_slope = 1U;
+    if (profile.top_diagonal == CROSS_TOP_SLASH) {
+        top_slope = 1U;
+        bottom_slope = 2U;
+    }
+
+    size_t diagonal_count = 0U;
+    size_t edge_count = 0U;
+    size_t bottom_diagonals = 0U;
+    size_t top_diagonals = 0U;
+    bool seen_top_global = false;
+
+    for (size_t idx = body_start; idx + 1U < body_end; idx += 1U) {
+        const int32_t dx = pts[idx + 1U].position_x - pts[idx].position_x;
+        const int32_t dy = pts[idx + 1U].position_y - pts[idx].position_y;
+        int32_t abs_x = dx;
+        if (abs_x < 0) {
+            abs_x = -abs_x;
+        }
+        int32_t abs_y = dy;
+        if (abs_y < 0) {
+            abs_y = -abs_y;
+        }
+
+        if (abs_x == pitch && abs_y == pitch) {
+            diagonal_count += 1U;
+            uint8_t slope = 1U;
+            if ((dx > 0 && dy > 0) || (dx < 0 && dy < 0)) {
+                slope = 2U;
+            }
+            if (slope == bottom_slope) {
+                bottom_diagonals += 1U;
+                if (check_all_bottom_before_top_global && seen_top_global) {
+                    return false;
+                }
+            } else if (slope == top_slope) {
+                top_diagonals += 1U;
+                seen_top_global = true;
+            }
+        } else if ((abs_x == 0 && abs_y == pitch) || (abs_y == 0 && abs_x == pitch)) {
+            edge_count += 1U;
+            if (expect_vertical_edges_only && abs_x != 0) {
+                return false;
+            }
+            if (expect_horizontal_edges_only && abs_y != 0) {
+                return false;
+            }
+        } else {
+            /* Disallow any diagonal travel, center penetration, or non-grid step. */
+            return false;
+        }
+    }
+
+    const size_t expected_per_leg = expected_cells * (size_t)profile.cross_passes;
+    if (bottom_diagonals != expected_per_leg ||
+        top_diagonals != expected_per_leg ||
+        diagonal_count != expected_per_leg * 2U) {
+        return false;
+    }
+
+    if (diagonal_count_out != nullptr) {
+        *diagonal_count_out = diagonal_count;
+    }
+    if (orthogonal_edge_count_out != nullptr) {
+        *orthogonal_edge_count_out = edge_count;
+    }
+    return true;
+}
+
+/* Verify every row in an NxM rectangle finishes all bottom diagonals before all top diagonals. */
+static bool verify_danish_rectangle_row_order(
+    const StitchDesign *design,
+    CrossGridInfo profile,
+    int32_t row_count
+) {
+    if (design == nullptr || design->chain_count != 1U || row_count <= 0 || row_count > 32) {
+        return false;
+    }
+    const StitchChain chain = design->chains[0];
+    const StitchPoint *pts = &design->points[chain.point_offset];
+    const size_t body_start = 3U;
+    const size_t body_end = chain.point_count - 3U;
+    const int32_t pitch = profile.cross_pitch_units;
+    uint8_t top_slope = 2U;
+    uint8_t bottom_slope = 1U;
+    if (profile.top_diagonal == CROSS_TOP_SLASH) {
+        top_slope = 1U;
+        bottom_slope = 2U;
+    }
+
+    bool row_seen_top[32] = {};
+    size_t row_bottom_count[32] = {};
+    size_t row_top_count[32] = {};
+
+    for (size_t idx = body_start; idx + 1U < body_end; idx += 1U) {
+        const int32_t dx = pts[idx + 1U].position_x - pts[idx].position_x;
+        const int32_t dy = pts[idx + 1U].position_y - pts[idx].position_y;
+        int32_t abs_x = dx;
+        if (abs_x < 0) {
+            abs_x = -abs_x;
+        }
+        int32_t abs_y = dy;
+        if (abs_y < 0) {
+            abs_y = -abs_y;
+        }
+        if (abs_x != pitch || abs_y != pitch) {
+            continue;
+        }
+        const int32_t mid_x = (pts[idx].position_x + pts[idx + 1U].position_x) / 2;
+        const int32_t mid_y = (pts[idx].position_y + pts[idx + 1U].position_y) / 2;
+        int32_t col = 0;
+        int32_t row = 0;
+        world_to_grid_cell(mid_x, mid_y, profile, &col, &row);
+        if (row < 0 || row >= row_count) {
+            return false;
+        }
+        uint8_t slope = 1U;
+        if ((dx > 0 && dy > 0) || (dx < 0 && dy < 0)) {
+            slope = 2U;
+        }
+        if (slope == bottom_slope) {
+            if (row_seen_top[row]) {
+                return false;
+            }
+            row_bottom_count[row] += 1U;
+        } else if (slope == top_slope) {
+            row_seen_top[row] = true;
+            row_top_count[row] += 1U;
+        }
+    }
+
+    for (int32_t row = 0; row < row_count; row += 1) {
+        if (row_bottom_count[row] == 0U || row_bottom_count[row] != row_top_count[row]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool test_danish_cross_routing_and_optimize_action(void) {
+    bool passed = false;
+    const char *danish_jef_path = "/tmp/embroidery_test_danish_route.jef";
+    const char *danish_pes_path = "/tmp/embroidery_test_danish_route.pes";
+    StitchDesign horiz_design = {};
+    StitchDesign vert_design = {};
+    StitchDesign rect_design = {};
+    StitchDesign strip_rect = {};
+    StitchDesign plus_design = {};
+    StitchDesign messy_design = {};
+    StitchDesign optimized = {};
+    StitchDesign reloaded_jef = {};
+    StitchDesign reloaded_pes = {};
+    EditHistory history = {};
+    uint8_t *selection_mask = nullptr;
+    uint8_t *raw_jef = nullptr;
+    size_t raw_jef_size = 0U;
+    uint8_t *raw_pes = nullptr;
+    size_t raw_pes_size = 0U;
+
+    history_init(&history);
+
+    /* 1. Horizontal 1x8 and vertical 8x1 Danish runs across 1x, 2x, 3x, 4x, 6x and both Top:\ & Top:/. */
+    static const int32_t test_passes[5] = {1, 2, 3, 4, 6};
+    static const CrossTopDiagonal test_tops[2] = {CROSS_TOP_BACKSLASH, CROSS_TOP_SLASH};
+
+    for (size_t top_idx = 0U; top_idx < 2U; top_idx += 1U) {
+        for (size_t pass_idx = 0U; pass_idx < 5U; pass_idx += 1U) {
+            free_stitch_design(&horiz_design);
+            free_stitch_design(&vert_design);
+            size_t blk = 0U;
+            if (!design_append_block(&horiz_design, janome_palette[10], 10U, true, &blk) ||
+                !design_append_block(&vert_design, janome_palette[12], 12U, true, &blk)) {
+                goto cleanup;
+            }
+            const CrossGridInfo profile = {
+                .cross_pitch_units = 18,
+                .grid_origin_x = 0,
+                .grid_origin_y = 0,
+                .cross_passes = test_passes[pass_idx],
+                .top_diagonal = test_tops[top_idx],
+                .cross_style = CROSS_STYLE_EDGE
+            };
+
+            for (int32_t col = 0; col < 8; col += 1) {
+                if (!draw_single_cross_into_design(&horiz_design, profile, col, 0, blk)) {
+                    goto cleanup;
+                }
+            }
+            for (int32_t row = 0; row < 8; row += 1) {
+                if (!draw_single_cross_into_design(&vert_design, profile, 0, row, blk)) {
+                    goto cleanup;
+                }
+            }
+
+            size_t h_diags = 0U;
+            size_t h_edges = 0U;
+            size_t v_diags = 0U;
+            size_t v_edges = 0U;
+            if (!assert_condition(
+                    verify_danish_chain_geometry(&horiz_design, profile, 8U, false, true, true, &h_diags, &h_edges) &&
+                    compute_design_stats(&horiz_design).jump_count == 0U &&
+                    compute_design_stats(&horiz_design).lock_count == 2U,
+                    "1x8 horizontal Draw X uses pure Danish sweeps (all bottom before top, vertical grid edges only)"
+                )) {
+                goto cleanup;
+            }
+            if (!assert_condition(
+                    verify_danish_chain_geometry(&vert_design, profile, 8U, true, false, true, &v_diags, &v_edges) &&
+                    compute_design_stats(&vert_design).jump_count == 0U &&
+                    compute_design_stats(&vert_design).lock_count == 2U,
+                    "8x1 vertical Draw X uses pure Danish sweeps (all bottom before top, horizontal grid edges only)"
+                )) {
+                goto cleanup;
+            }
+            const CrossGridInfo det_h = detect_cross_stitch_grid(&horiz_design);
+            const CrossGridInfo det_v = detect_cross_stitch_grid(&vert_design);
+            if (!assert_condition(
+                    det_h.detected_from_design &&
+                    det_h.cross_passes == test_passes[pass_idx] &&
+                    det_h.top_diagonal == test_tops[top_idx] &&
+                    det_v.detected_from_design &&
+                    det_v.cross_passes == test_passes[pass_idx] &&
+                    det_v.top_diagonal == test_tops[top_idx],
+                    "auto-detect preserves exact passes and top diagonal on Danish 1x8 and 8x1 runs"
+                )) {
+                goto cleanup;
+            }
+        }
+    }
+
+    /* 2. Rectangle 5x4 via Draw X and Strip: every row bottom-before-top + ZERO inter-row travel edges. */
+    size_t rect_blk = 0U;
+    if (!design_append_block(&rect_design, janome_palette[10], 10U, true, &rect_blk)) {
+        goto cleanup;
+    }
+    const CrossGridInfo rect_profile = {
+        .cross_pitch_units = 18,
+        .grid_origin_x = 0,
+        .grid_origin_y = 0,
+        .cross_passes = 3,
+        .top_diagonal = CROSS_TOP_SLASH,
+        .cross_style = CROSS_STYLE_EDGE
+    };
+    for (int32_t row = 0; row < 4; row += 1) {
+        for (int32_t col = 0; col < 5; col += 1) {
+            if (!draw_single_cross_into_design(&rect_design, rect_profile, col, row, rect_blk)) {
+                goto cleanup;
+            }
+        }
+    }
+    size_t rect_diags = 0U;
+    size_t rect_edges = 0U;
+    /* 4 rows x (6 sweeps x 4 intra-row edges + 1 turnaround edge) = 4 x 25 = 100 vertical edges, ZERO horizontal edges! */
+    if (!assert_condition(
+            verify_danish_chain_geometry(&rect_design, rect_profile, 20U, false, true, false, &rect_diags, &rect_edges) &&
+            verify_danish_rectangle_row_order(&rect_design, rect_profile, 4) &&
+            rect_edges == 100U &&
+            compute_design_stats(&rect_design).jump_count == 0U &&
+            compute_design_stats(&rect_design).lock_count == 2U,
+            "5x4 rectangle Draw X routes row-by-row Danish with 0 inter-row travel stitches"
+        )) {
+        goto cleanup;
+    }
+
+    /* Same 5x4 rectangle via Strip builder must also produce 1 pure Danish chain with 0 jumps/trims. */
+    StripPattern strip_pat = {};
+    strip_pat.width = 5;
+    strip_pat.height = 4;
+    strip_pat.repeat_x = 1;
+    strip_pat.repeat_y = 1;
+    strip_pat.pitch_units = 18;
+    strip_pat.passes = 3;
+    strip_pat.top_diagonal = CROSS_TOP_SLASH;
+    strip_pat.cross_style = CROSS_STYLE_EDGE;
+    for (int32_t row = 0; row < 4; row += 1) {
+        for (int32_t col = 0; col < 5; col += 1) {
+            strip_pat.cells[row * STRIP_MAX_GRID_DIM + col] = 10U;
+        }
+    }
+    size_t strip_diags = 0U;
+    size_t strip_edges = 0U;
+    if (!assert_condition(
+            build_strip_design(&strip_pat, &strip_rect) &&
+            verify_danish_chain_geometry(&strip_rect, rect_profile, 20U, false, true, false, &strip_diags, &strip_edges) &&
+            strip_edges == 100U,
+            "Strip generator produces optimal 5x4 Danish chain with zero inter-row travel"
+        )) {
+        goto cleanup;
+    }
+
+    /* 3. 4-way '+' merge in Draw X: 4 disconnected arms merge into 1 continuous Danish chain when center is clicked. */
+    size_t plus_blk = 0U;
+    if (!design_append_block(&plus_design, janome_palette[10], 10U, true, &plus_blk)) {
+        goto cleanup;
+    }
+    const CrossGridInfo plus_profile = {
+        .cross_pitch_units = 18,
+        .grid_origin_x = 0,
+        .grid_origin_y = 0,
+        .cross_passes = 2,
+        .top_diagonal = CROSS_TOP_BACKSLASH,
+        .cross_style = CROSS_STYLE_EDGE
+    };
+    if (!assert_condition(
+            draw_single_cross_into_design(&plus_design, plus_profile, 1, 0, plus_blk) &&
+            draw_single_cross_into_design(&plus_design, plus_profile, 0, 1, plus_blk) &&
+            draw_single_cross_into_design(&plus_design, plus_profile, 2, 1, plus_blk) &&
+            draw_single_cross_into_design(&plus_design, plus_profile, 1, 2, plus_blk),
+            "draw 4 arms of plus sign"
+        )) {
+        goto cleanup;
+    }
+    if (!assert_condition(
+            draw_single_cross_into_design(&plus_design, plus_profile, 1, 1, plus_blk) &&
+            plus_design.chain_count == 1U &&
+            compute_design_stats(&plus_design).jump_count == 0U &&
+            compute_design_stats(&plus_design).lock_count == 2U &&
+            verify_danish_chain_geometry(&plus_design, plus_profile, 5U, false, false, false, nullptr, nullptr),
+            "center cross merges 4 arms into 1 orthogonal-edge Danish chain with 0 jumps and 2 locks"
+        )) {
+        goto cleanup;
+    }
+
+    /* 4. Optimize Route action on selected messy 4x3 cross cluster + backstitch + unselected cluster + Undo/Redo. */
+    size_t red_blk = 0U;
+    size_t black_blk = 0U;
+    if (!design_append_block(&messy_design, janome_palette[10], 10U, true, &red_blk) ||
+        !design_append_block(&messy_design, janome_palette[1], 1U, true, &black_blk)) {
+        goto cleanup;
+    }
+    /* Create 12 fragmented single-cross chains (old knotted per-cross style, 11 jumps, 24 locks) in [0..72, 0..54]. */
+    for (int32_t row = 0; row < 3; row += 1) {
+        for (int32_t col = 0; col < 4; col += 1) {
+            const int32_t x0 = col * 18;
+            const int32_t y0 = row * 18;
+            const int32_t x1 = x0 + 18;
+            const int32_t y1 = y0 + 18;
+            const int32_t cx = x0 + 9;
+            const int32_t cy = y0 + 9;
+            const StitchPoint old_cross[9] = {
+                {x0, y1}, {x1, y0}, {x0, y1}, {x1, y0},
+                {cx, cy},
+                {x1, y1}, {x0, y0}, {x1, y1}, {x0, y0}
+            };
+            if (!append_locked_subchain(&messy_design, old_cross, 0U, 9U, red_blk, true, true)) {
+                goto cleanup;
+            }
+        }
+    }
+    /* Add an unselected red cross far away (200, 0) + a black backstitch outline right around the 4x3 box. */
+    const StitchPoint far_cross[5] = {
+        {200, 18}, {218, 0}, {218, 18}, {200, 0}, {218, 18}
+    };
+    const StitchPoint backstitch[5] = {
+        {0, 0}, {72, 0}, {72, 54}, {0, 54}, {0, 0}
+    };
+    if (!append_locked_subchain(&messy_design, far_cross, 0U, 5U, red_blk, true, true) ||
+        !append_locked_subchain(&messy_design, backstitch, 0U, 5U, black_blk, false, false)) {
+        goto cleanup;
+    }
+    recompute_design_bounds(&messy_design);
+    if (!assert_condition(history_push(&history, &messy_design), "push pre-optimize design to history")) {
+        goto cleanup;
+    }
+
+    const size_t messy_chains_before = messy_design.chain_count;
+    const DesignStats messy_stats_before = compute_design_stats(&messy_design);
+    const size_t total_segs = count_design_segments(&messy_design);
+    selection_mask = (uint8_t *)calloc(total_segs, sizeof(uint8_t));
+    if (!assert_condition(selection_mask != nullptr, "alloc optimize selection mask")) {
+        goto cleanup;
+    }
+    const CutRectangle opt_box = {-2, -2, 74, 56};
+    const size_t selected_segs =
+        select_segments_in_rectangle_mask(&messy_design, rect_profile, opt_box, selection_mask, total_segs);
+    if (!assert_condition(selected_segs > 0U, "select 4x3 fragmented cross cluster")) {
+        goto cleanup;
+    }
+
+    const CrossGridInfo opt_grid = {
+        .cross_pitch_units = 18,
+        .grid_origin_x = 0,
+        .grid_origin_y = 0,
+        .cross_passes = 3,
+        .top_diagonal = CROSS_TOP_BACKSLASH,
+        .cross_style = CROSS_STYLE_EDGE
+    };
+    RouteOptimizeReport opt_report = {};
+    if (!assert_condition(
+            optimize_masked_cross_routing(&messy_design, opt_grid, selection_mask, total_segs, &optimized, &opt_report) &&
+            opt_report.optimized_cross_count == 12U &&
+            opt_report.chains_before == 14U &&
+            opt_report.chains_after == 3U &&
+            opt_report.jumps_before > opt_report.jumps_after &&
+            opt_report.preserved_non_cross_chains == 2U,
+            "Optimize Route collapses 12 fragmented chains into 1 Danish chain while preserving backstitch & unselected cross"
+        )) {
+        goto cleanup;
+    }
+    if (!assert_condition(
+            verify_scaled_chain_stitch_safety(&optimized, true) &&
+            history_push(&history, &optimized),
+            "optimized design passes stitch safety and pushes cleanly to Undo/Redo history"
+        )) {
+        goto cleanup;
+    }
+
+    /* Verify Undo restores exact 14 chains & stitches; Redo restores exact 3 optimized chains. */
+    if (!assert_condition(
+            history_undo(&history, &optimized) &&
+            optimized.chain_count == messy_chains_before &&
+            compute_design_stats(&optimized).stitch_count == messy_stats_before.stitch_count &&
+            history_redo(&history, &optimized) &&
+            optimized.chain_count == 3U,
+            "Undo/Redo round-trips Optimize Route cleanly"
+        )) {
+        goto cleanup;
+    }
+
+    /* 5. Raw .jef and .pes binary export of Danish 5x4 rectangle: 0 interior jumps, 0 PEC trims, exact round-trip. */
+    if (!assert_condition(
+            write_jef_file(&rect_design, danish_jef_path) &&
+            read_binary_file(danish_jef_path, &raw_jef, &raw_jef_size) &&
+            write_pes_file(&rect_design, danish_pes_path) &&
+            read_binary_file(danish_pes_path, &raw_pes, &raw_pes_size),
+            "export Danish 5x4 rectangle to .jef and .pes"
+        )) {
+        goto cleanup;
+    }
+    size_t jef_jumps = 999U;
+    size_t pes_trims = 999U;
+    if (!assert_condition(
+            count_jef_interior_jumps(raw_jef, raw_jef_size, &jef_jumps) &&
+            jef_jumps == 0U &&
+            count_pec_trims(raw_pes, raw_pes_size, &pes_trims) &&
+            pes_trims == 0U,
+            "Danish .jef and .pes exports contain ZERO interior jumps and ZERO PEC trims"
+        )) {
+        goto cleanup;
+    }
+    if (!assert_condition(
+            load_embroidery_file(danish_jef_path, &reloaded_jef) &&
+            reloaded_jef.chain_count == 1U &&
+            compute_design_stats(&reloaded_jef).jump_count == 0U &&
+            load_embroidery_file(danish_pes_path, &reloaded_pes) &&
+            reloaded_pes.chain_count == 1U &&
+            compute_design_stats(&reloaded_pes).jump_count == 0U,
+            "reloaded Danish .jef and .pes preserve 1 continuous chain with 0 jumps"
+        )) {
+        goto cleanup;
+    }
+    const CrossGridInfo jef_det = detect_cross_stitch_grid(&reloaded_jef);
+    const CrossGridInfo pes_det = detect_cross_stitch_grid(&reloaded_pes);
+    if (!assert_condition(
+            jef_det.cross_pitch_units == 18 &&
+            jef_det.cross_passes == 3 &&
+            jef_det.top_diagonal == CROSS_TOP_SLASH &&
+            pes_det.cross_pitch_units == 18 &&
+            pes_det.cross_passes == 3 &&
+            pes_det.top_diagonal == CROSS_TOP_SLASH,
+            "reloaded Danish .jef and .pes preserve exact 1.8mm 3x Top:/ profile"
+        )) {
+        goto cleanup;
+    }
+
+    printf(
+        "[PASS] Danish routing (1x8, 8x1, 5x4, 1x..6x, +merge, OptRoute %zu->%zu chains / %zu->%zu jumps, Undo/Redo, JEF/PES)\n",
+        opt_report.chains_before,
+        opt_report.chains_after,
+        opt_report.jumps_before,
+        opt_report.jumps_after
+    );
+    passed = true;
+
+cleanup:
+    free(raw_pes);
+    free(raw_jef);
+    free(selection_mask);
+    history_clear(&history);
+    free_stitch_design(&reloaded_pes);
+    free_stitch_design(&reloaded_jef);
+    free_stitch_design(&optimized);
+    free_stitch_design(&messy_design);
+    free_stitch_design(&plus_design);
+    free_stitch_design(&strip_rect);
+    free_stitch_design(&rect_design);
+    free_stitch_design(&vert_design);
+    free_stitch_design(&horiz_design);
+    (void)remove(danish_jef_path);
+    (void)remove(danish_pes_path);
+    return passed;
+}
+
 int main(void) {
     if (!test_invalid_and_corrupt_inputs()) {
         return EXIT_FAILURE;
@@ -3428,6 +3948,9 @@ int main(void) {
         return EXIT_FAILURE;
     }
     if (!test_draw_x_profile_pick_and_continuous_chaining()) {
+        return EXIT_FAILURE;
+    }
+    if (!test_danish_cross_routing_and_optimize_action()) {
         return EXIT_FAILURE;
     }
     if (!test_optional_real_directory()) {

@@ -1748,11 +1748,19 @@ EditorLayout compute_editor_layout(
         add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + r3_w1 + r3_w2 + 2 * prop_gap, prop_y, r3_w3, row_h, COMMAND_TOGGLE_LOCKS, "Lock", state->show_locks, false, false, false, false, no_swatch);
         prop_y += row_step;
 
-        /* Row 4: + Color and Merge Colors. */
+        /* Row 6: + Color and Merge Colors. */
         const int32_t r4_w1 = (inner_w - prop_gap) / 2;
         const int32_t r4_w2 = inner_w - prop_gap - r4_w1;
         add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x, prop_y, r4_w1, row_h, COMMAND_ADD_COLOR_BLOCK, "+Color", false, true, false, false, false, no_swatch);
         add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + r4_w1 + prop_gap, prop_y, r4_w2, row_h, COMMAND_MERGE_COLORS, "MrgCol", false, false, false, false, false, no_swatch);
+        prop_y += row_step;
+
+        /* Row 7: Danish cross-stitch route optimization (selected area or whole design). */
+        const char *opt_label = "Optimize Route";
+        if (state->selected_segment_count > 0U) {
+            opt_label = "Opt Route (Sel)";
+        }
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x, prop_y, inner_w, row_h, COMMAND_OPTIMIZE_CROSS_ROUTE, opt_label, false, state->selected_segment_count > 0U, false, false, false, no_swatch);
         prop_y += row_step + scale_ui_px(ui_scale, 4);
 
         const int32_t list_pad = scale_ui_px(ui_scale, 6);
