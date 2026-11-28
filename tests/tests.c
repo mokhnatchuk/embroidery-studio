@@ -2745,7 +2745,7 @@ static bool test_safe_scaling_and_fit_to_hoop(void) {
             if (abs_y < 0) {
                 abs_y = -abs_y;
             }
-            if (abs_x >= 8 || abs_y >= 8) {
+            if (abs_x >= 8 && abs_y >= 8) {
                 if (!assert_condition(
                         abs_x == 10 && abs_y == 10,
                         "every scaled cross diagonal remains exact 10x10 square without skew"
@@ -2753,6 +2753,13 @@ static bool test_safe_scaling_and_fit_to_hoop(void) {
                     goto cleanup;
                 }
                 verified_square_diagonals += 1U;
+            } else if (abs_x >= 8 || abs_y >= 8) {
+                if (!assert_condition(
+                        (abs_x == 10 && abs_y == 0) || (abs_x == 0 && abs_y == 10),
+                        "every scaled cross edge connector stays exact 10-unit grid side"
+                    )) {
+                    goto cleanup;
+                }
             }
         }
     }
@@ -2893,6 +2900,496 @@ cleanup:
     return passed;
 }
 
+static bool count_jef_interior_jumps(const uint8_t *raw_jef, size_t size, size_t *interior_jumps_out) {
+    if (raw_jef == nullptr || size < JEF_HEADER_SIZE) {
+        return false;
+    }
+    const uint32_t stitch_offset = read_uint32_little_endian(raw_jef, 0U);
+    if ((size_t)stitch_offset >= size) {
+        return false;
+    }
+
+    size_t interior_jumps = 0U;
+    bool seen_real_stitch = false;
+    size_t pos = (size_t)stitch_offset;
+    while (pos + 1U < size) {
+        const uint8_t first = raw_jef[pos];
+        const uint8_t second = raw_jef[pos + 1U];
+        pos += 2U;
+        if (first == 0x80U) {
+            if (second == 0x10U) {
+                break;
+            }
+            if (second == 0x01U) {
+                continue;
+            }
+            if (second == 0x02U || second == 0x04U) {
+                if (pos + 1U >= size) {
+                    return false;
+                }
+                pos += 2U;
+                if (seen_real_stitch) {
+                    interior_jumps += 1U;
+                }
+                continue;
+            }
+            continue;
+        }
+        if (first != 0x00U || second != 0x00U) {
+            seen_real_stitch = true;
+        }
+    }
+    *interior_jumps_out = interior_jumps;
+    return true;
+}
+
+static bool count_pec_trims(const uint8_t *raw_pes, size_t size, size_t *trim_count_out) {
+    if (raw_pes == nullptr || size < 16U || memcmp(raw_pes, "#PES0001", 8U) != 0) {
+        return false;
+    }
+    const uint32_t pec_offset = read_uint32_little_endian(raw_pes, 8U);
+    if ((size_t)pec_offset + PEC_HEADER_SIZE >= size) {
+        return false;
+    }
+
+    size_t trim_count = 0U;
+    size_t pos = (size_t)pec_offset + PEC_HEADER_SIZE;
+    while (pos < size) {
+        const uint8_t byte0 = raw_pes[pos];
+        if (byte0 == 0xFFU) {
+            break;
+        }
+        if (byte0 == 0xFEU && pos + 2U < size && raw_pes[pos + 1U] == 0xB0U) {
+            pos += 3U;
+            continue;
+        }
+        const bool x_long = (byte0 & 0x80U) != 0U;
+        if (x_long) {
+            if ((byte0 & 0xE0U) == 0xA0U) {
+                trim_count += 1U;
+            }
+            if (pos + 1U >= size) {
+                return false;
+            }
+            pos += 2U;
+        } else {
+            pos += 1U;
+        }
+        if (pos >= size) {
+            return false;
+        }
+        const uint8_t y_byte = raw_pes[pos];
+        if ((y_byte & 0x80U) != 0U) {
+            if (pos + 1U >= size) {
+                return false;
+            }
+            pos += 2U;
+        } else {
+            pos += 1U;
+        }
+    }
+    *trim_count_out = trim_count;
+    return true;
+}
+
+static bool test_draw_x_profile_pick_and_continuous_chaining(void) {
+    bool passed = false;
+    const char *jef_path = "/tmp/embroidery_test_draw_x_cont.jef";
+    const char *pes_path = "/tmp/embroidery_test_draw_x_cont.pes";
+    StitchDesign jitter_design = {};
+    StitchDesign layered_design = {};
+    StitchDesign center_design = {};
+    StitchDesign half_diag_design = {};
+    StitchDesign pick_design = {};
+    StitchDesign drawn = {};
+    StitchDesign bridge_design = {};
+    StitchDesign reloaded_jef = {};
+    StitchDesign reloaded_pes = {};
+    DesignSpatialIndex spatial = {};
+    ScratchArena scratch = {};
+    uint8_t *raw_jef = nullptr;
+    size_t raw_jef_size = 0U;
+    uint8_t *raw_pes = nullptr;
+    size_t raw_pes_size = 0U;
+
+    spatial_index_init(&spatial);
+    scratch_arena_init(&scratch);
+
+    /* 1. Auto-detect 4x Top:/ Edge with +/-1 unit (+/-0.1 mm) coordinate jitter. */
+    size_t blk = 0U;
+    if (!design_append_block(&jitter_design, janome_palette[10], 10U, true, &blk)) {
+        goto cleanup;
+    }
+    const CrossGridInfo jitter_profile = {
+        .cross_pitch_units = 20,
+        .grid_origin_x = 7,
+        .grid_origin_y = 5,
+        .cross_passes = 4,
+        .top_diagonal = CROSS_TOP_SLASH,
+        .cross_style = CROSS_STYLE_EDGE
+    };
+    for (int32_t col = 0; col < 5; col += 1) {
+        if (!draw_single_cross_into_design(&jitter_design, jitter_profile, col, 0, blk)) {
+            goto cleanup;
+        }
+    }
+    /* Inject +/-1 unit jitter on alternating vertices to emulate real machine digitized files. */
+    for (size_t point_idx = 4U; point_idx + 4U < jitter_design.point_count; point_idx += 2U) {
+        if ((point_idx % 4U) == 0U) {
+            jitter_design.points[point_idx].position_x += 1;
+        } else {
+            jitter_design.points[point_idx].position_y -= 1;
+        }
+    }
+    recompute_design_bounds(&jitter_design);
+    const CrossGridInfo detected_jitter = detect_cross_stitch_grid(&jitter_design);
+    if (!assert_condition(
+            detected_jitter.detected_from_design &&
+            detected_jitter.cross_pitch_units == 20 &&
+            detected_jitter.cross_passes == 4 &&
+            detected_jitter.top_diagonal == CROSS_TOP_SLASH &&
+            detected_jitter.cross_style == CROSS_STYLE_EDGE,
+            "auto-detect recovers 4x, Top:/, and Edge style despite +/-0.1mm coordinate jitter"
+        )) {
+        goto cleanup;
+    }
+
+    /* 2. Auto-detect 8x Top:\ Layered (thick vyshyvanka bowtie crosses). */
+    if (!design_append_block(&layered_design, janome_palette[12], 12U, true, &blk)) {
+        goto cleanup;
+    }
+    const CrossGridInfo layered_profile = {
+        .cross_pitch_units = 16,
+        .grid_origin_x = 0,
+        .grid_origin_y = 0,
+        .cross_passes = 8,
+        .top_diagonal = CROSS_TOP_BACKSLASH,
+        .cross_style = CROSS_STYLE_LAYERED
+    };
+    for (int32_t col = 0; col < 4; col += 1) {
+        if (!draw_single_cross_into_design(&layered_design, layered_profile, col, 0, blk)) {
+            goto cleanup;
+        }
+    }
+    const CrossGridInfo detected_layered = detect_cross_stitch_grid(&layered_design);
+    if (!assert_condition(
+            detected_layered.detected_from_design &&
+            detected_layered.cross_pitch_units == 16 &&
+            detected_layered.cross_passes == 8 &&
+            detected_layered.top_diagonal == CROSS_TOP_BACKSLASH &&
+            detected_layered.cross_style == CROSS_STYLE_LAYERED,
+            "auto-detect recovers 8x passes, Top:\\, and Layered style"
+        )) {
+        goto cleanup;
+    }
+
+    /* 3. Auto-detect 3x Top:/ Center style. */
+    if (!design_append_block(&center_design, janome_palette[6], 6U, true, &blk)) {
+        goto cleanup;
+    }
+    const CrossGridInfo center_profile = {
+        .cross_pitch_units = 18,
+        .grid_origin_x = 0,
+        .grid_origin_y = 0,
+        .cross_passes = 3,
+        .top_diagonal = CROSS_TOP_SLASH,
+        .cross_style = CROSS_STYLE_CENTER
+    };
+    for (int32_t col = 0; col < 4; col += 1) {
+        if (!draw_single_cross_into_design(&center_design, center_profile, col, 0, blk)) {
+            goto cleanup;
+        }
+    }
+    const CrossGridInfo detected_center = detect_cross_stitch_grid(&center_design);
+    if (!assert_condition(
+            detected_center.detected_from_design &&
+            detected_center.cross_pitch_units == 18 &&
+            detected_center.cross_passes == 3 &&
+            detected_center.top_diagonal == CROSS_TOP_SLASH &&
+            detected_center.cross_style == CROSS_STYLE_CENTER,
+            "auto-detect recovers 3x passes, Top:/, and Center style"
+        )) {
+        goto cleanup;
+    }
+
+    /* 4. Auto-detect paired half-diagonals (split through center on every leg, 2x Top:\). */
+    if (!design_append_block(&half_diag_design, janome_palette[10], 10U, true, &blk)) {
+        goto cleanup;
+    }
+    const size_t hd_offset = half_diag_design.point_count;
+    for (int32_t col = 0; col < 4; col += 1) {
+        const int32_t x0 = col * 22;
+        const int32_t x1 = x0 + 22;
+        const int32_t cx = x0 + 11;
+        const int32_t y0 = 0;
+        const int32_t y1 = 22;
+        const int32_t cy = 11;
+        if (!design_append_point(&half_diag_design, x0, y1) ||
+            !design_append_point(&half_diag_design, cx, cy) ||
+            !design_append_point(&half_diag_design, x1, y0) ||
+            !design_append_point(&half_diag_design, cx, cy) ||
+            !design_append_point(&half_diag_design, x0, y1) ||
+            !design_append_point(&half_diag_design, x1, y1) ||
+            !design_append_point(&half_diag_design, cx, cy) ||
+            !design_append_point(&half_diag_design, x0, y0) ||
+            !design_append_point(&half_diag_design, cx, cy) ||
+            !design_append_point(&half_diag_design, x1, y1)) {
+            goto cleanup;
+        }
+    }
+    if (!design_append_chain(&half_diag_design, hd_offset, half_diag_design.point_count - hd_offset, blk, false, false)) {
+        goto cleanup;
+    }
+    recompute_design_bounds(&half_diag_design);
+    const CrossGridInfo detected_hd = detect_cross_stitch_grid(&half_diag_design);
+    if (!assert_condition(
+            detected_hd.detected_from_design &&
+            detected_hd.cross_pitch_units == 22 &&
+            detected_hd.cross_passes == 2 &&
+            detected_hd.top_diagonal == CROSS_TOP_BACKSLASH,
+            "auto-detect recovers pitch, passes, and top diagonal on paired half-diagonal crosses"
+        )) {
+        goto cleanup;
+    }
+
+    /* 5. Pick tool copies complete cross profile (color + pitch + origin + passes + top + style). */
+    size_t red_block = 0U;
+    size_t blue_block = 0U;
+    if (!design_append_block(&pick_design, janome_palette[10], 10U, true, &red_block) ||
+        !design_append_block(&pick_design, janome_palette[12], 12U, true, &blue_block)) {
+        goto cleanup;
+    }
+    const CrossGridInfo red_profile = {
+        .cross_pitch_units = 18,
+        .grid_origin_x = 0,
+        .grid_origin_y = 0,
+        .cross_passes = 4,
+        .top_diagonal = CROSS_TOP_SLASH,
+        .cross_style = CROSS_STYLE_CENTER
+    };
+    const CrossGridInfo blue_profile = {
+        .cross_pitch_units = 24,
+        .grid_origin_x = 4,
+        .grid_origin_y = 6,
+        .cross_passes = 6,
+        .top_diagonal = CROSS_TOP_BACKSLASH,
+        .cross_style = CROSS_STYLE_LAYERED
+    };
+    for (int32_t col = 0; col < 3; col += 1) {
+        if (!draw_single_cross_into_design(&pick_design, red_profile, col, 0, red_block) ||
+            !draw_single_cross_into_design(&pick_design, blue_profile, 10 + col, 5, blue_block)) {
+            goto cleanup;
+        }
+    }
+    if (!spatial_index_build(&spatial, &pick_design, 18, &scratch)) {
+        goto cleanup;
+    }
+
+    CrossGridInfo picked = {};
+    size_t picked_block = SIZE_MAX;
+    bool matched_cross = false;
+    if (!assert_condition(
+            detect_cross_profile_at_point(&pick_design, &spatial, 27, 9, red_profile, &picked, &picked_block, &matched_cross) &&
+            matched_cross &&
+            picked_block == red_block &&
+            picked.cross_pitch_units == 18 &&
+            picked.cross_passes == 4 &&
+            picked.top_diagonal == CROSS_TOP_SLASH &&
+            picked.cross_style == CROSS_STYLE_CENTER,
+            "Pick copies red cross profile (1.8mm 4x Top:/ Center)"
+        )) {
+        goto cleanup;
+    }
+    if (!assert_condition(
+            detect_cross_profile_at_point(&pick_design, &spatial, 4 + 11 * 24 + 12, 6 + 5 * 24 + 12, red_profile, &picked, &picked_block, &matched_cross) &&
+            matched_cross &&
+            picked_block == blue_block &&
+            picked.cross_pitch_units == 24 &&
+            picked.grid_origin_x == 4 &&
+            picked.grid_origin_y == 6 &&
+            picked.cross_passes == 6 &&
+            picked.top_diagonal == CROSS_TOP_BACKSLASH &&
+            picked.cross_style == CROSS_STYLE_LAYERED,
+            "Pick copies blue cross profile (2.4mm origin=(4,6) 6x Top:\\ Layered)"
+        )) {
+        goto cleanup;
+    }
+
+    /* 6. Continuous Draw X routing: stroke + turn + diagonal + duplicate guard + prepend + T-splice. */
+    if (!design_append_block(&drawn, janome_palette[10], 10U, true, &blk)) {
+        goto cleanup;
+    }
+    const CrossGridInfo draw_profile = {
+        .cross_pitch_units = 18,
+        .grid_origin_x = 0,
+        .grid_origin_y = 0,
+        .cross_passes = 4,
+        .top_diagonal = CROSS_TOP_SLASH,
+        .cross_style = CROSS_STYLE_EDGE
+    };
+    static const int32_t stroke_cols[8] = {0, 1, 2, 3, 4, 4, 3, 2};
+    static const int32_t stroke_rows[8] = {0, 0, 0, 0, 0, 1, 2, 2};
+    for (size_t step = 0U; step < 8U; step += 1U) {
+        if (!assert_condition(
+                draw_single_cross_into_design(&drawn, draw_profile, stroke_cols[step], stroke_rows[step], blk),
+                "draw consecutive adjacent cross into continuous chain"
+            )) {
+            goto cleanup;
+        }
+    }
+    const DesignStats stroke_stats = compute_design_stats(&drawn);
+    if (!assert_condition(
+            drawn.chain_count == 1U &&
+            stroke_stats.jump_count == 0U &&
+            stroke_stats.lock_count == 2U &&
+            verify_scaled_chain_stitch_safety(&drawn, true),
+            "8 adjacent crosses (row, turn, diagonal, reverse) form 1 chain with 0 jumps, 2 locks, 0 micro-stitches"
+        )) {
+        goto cleanup;
+    }
+
+    /* Duplicate cell guard must reject stacking onto an already-filled cell. */
+    const size_t points_before_dup = drawn.point_count;
+    if (!assert_condition(
+            !draw_single_cross_into_design(&drawn, draw_profile, 2, 0, blk) &&
+            drawn.point_count == points_before_dup &&
+            drawn.chain_count == 1U,
+            "duplicate cross in occupied same-color cell is skipped"
+        )) {
+        goto cleanup;
+    }
+
+    /* Head prepend (-1, 0) and T-junction middle splice (2, 1) must both keep chain_count == 1. */
+    if (!assert_condition(
+            draw_single_cross_into_design(&drawn, draw_profile, -1, 0, blk) &&
+            drawn.chain_count == 1U &&
+            compute_design_stats(&drawn).lock_count == 2U &&
+            verify_scaled_chain_stitch_safety(&drawn, true),
+            "head prepend keeps single continuous chain with 2 outer locks and zero micro-stitches"
+        )) {
+        goto cleanup;
+    }
+    if (!assert_condition(
+            draw_single_cross_into_design(&drawn, draw_profile, 2, 1, blk) &&
+            drawn.chain_count == 1U &&
+            compute_design_stats(&drawn).lock_count == 2U &&
+            verify_scaled_chain_stitch_safety(&drawn, true),
+            "T-junction middle splice keeps single continuous chain with 2 outer locks and zero micro-stitches"
+        )) {
+        goto cleanup;
+    }
+
+    /* Gap bridging: (0,0) and (2,0) start as 2 chains; clicking (1,0) merges them into 1 chain. */
+    if (!design_append_block(&bridge_design, janome_palette[10], 10U, true, &blk)) {
+        goto cleanup;
+    }
+    if (!assert_condition(
+            draw_single_cross_into_design(&bridge_design, draw_profile, 0, 0, blk) &&
+            draw_single_cross_into_design(&bridge_design, draw_profile, 2, 0, blk) &&
+            bridge_design.chain_count == 2U &&
+            compute_design_stats(&bridge_design).lock_count == 4U,
+            "two separated crosses create 2 locked chains"
+        )) {
+        goto cleanup;
+    }
+    if (!assert_condition(
+            draw_single_cross_into_design(&bridge_design, draw_profile, 1, 0, blk) &&
+            bridge_design.chain_count == 1U &&
+            compute_design_stats(&bridge_design).jump_count == 0U &&
+            compute_design_stats(&bridge_design).lock_count == 2U &&
+            verify_scaled_chain_stitch_safety(&bridge_design, true),
+            "drawing middle cross bridges two chains into 1 continuous chain with 2 locks and 0 jumps"
+        )) {
+        goto cleanup;
+    }
+
+    /* 7. Export continuous drawn group to .jef and .pes: verify zero interior jumps/trims + profile round-trip. */
+    if (!assert_condition(
+            write_jef_file(&drawn, jef_path) &&
+            read_binary_file(jef_path, &raw_jef, &raw_jef_size) &&
+            write_pes_file(&drawn, pes_path) &&
+            read_binary_file(pes_path, &raw_pes, &raw_pes_size),
+            "export continuous Draw X group to both .jef and .pes"
+        )) {
+        goto cleanup;
+    }
+    size_t jef_interior_jumps = 999U;
+    size_t pes_trims = 999U;
+    if (!assert_condition(
+            count_jef_interior_jumps(raw_jef, raw_jef_size, &jef_interior_jumps) &&
+            jef_interior_jumps == 0U,
+            "exported .jef has ZERO interior jump commands between adjacent drawn crosses"
+        )) {
+        goto cleanup;
+    }
+    if (!assert_condition(
+            count_pec_trims(raw_pes, raw_pes_size, &pes_trims) &&
+            pes_trims == 0U,
+            "exported .pes has ZERO PEC trim commands between adjacent drawn crosses"
+        )) {
+        goto cleanup;
+    }
+    if (!assert_condition(
+            load_embroidery_file(jef_path, &reloaded_jef) &&
+            reloaded_jef.chain_count == 1U &&
+            compute_design_stats(&reloaded_jef).jump_count == 0U,
+            "reloaded .jef preserves single continuous chain with zero jumps"
+        )) {
+        goto cleanup;
+    }
+    const CrossGridInfo jef_grid = detect_cross_stitch_grid(&reloaded_jef);
+    if (!assert_condition(
+            jef_grid.detected_from_design &&
+            jef_grid.cross_pitch_units == 18 &&
+            jef_grid.cross_passes == 4 &&
+            jef_grid.top_diagonal == CROSS_TOP_SLASH &&
+            jef_grid.cross_style == CROSS_STYLE_EDGE,
+            "reloaded .jef preserves exact 4x Top:/ Edge cross profile"
+        )) {
+        goto cleanup;
+    }
+    if (!assert_condition(
+            load_embroidery_file(pes_path, &reloaded_pes) &&
+            reloaded_pes.chain_count == 1U &&
+            compute_design_stats(&reloaded_pes).jump_count == 0U,
+            "reloaded .pes preserves single continuous chain with zero jumps"
+        )) {
+        goto cleanup;
+    }
+    const CrossGridInfo pes_grid = detect_cross_stitch_grid(&reloaded_pes);
+    if (!assert_condition(
+            pes_grid.detected_from_design &&
+            pes_grid.cross_pitch_units == 18 &&
+            pes_grid.cross_passes == 4 &&
+            pes_grid.top_diagonal == CROSS_TOP_SLASH &&
+            pes_grid.cross_style == CROSS_STYLE_EDGE,
+            "reloaded .pes preserves exact 4x Top:/ Edge cross profile"
+        )) {
+        goto cleanup;
+    }
+
+    printf("[PASS] Draw X auto-profile (jitter/8x/styles), Pick profile copy, continuous chaining, and trim-free JEF/PES export\n");
+    passed = true;
+
+cleanup:
+    free(raw_pes);
+    free(raw_jef);
+    scratch_arena_free(&scratch);
+    spatial_index_free(&spatial);
+    free_stitch_design(&reloaded_pes);
+    free_stitch_design(&reloaded_jef);
+    free_stitch_design(&bridge_design);
+    free_stitch_design(&drawn);
+    free_stitch_design(&pick_design);
+    free_stitch_design(&half_diag_design);
+    free_stitch_design(&center_design);
+    free_stitch_design(&layered_design);
+    free_stitch_design(&jitter_design);
+    (void)remove(jef_path);
+    (void)remove(pes_path);
+    return passed;
+}
+
 int main(void) {
     if (!test_invalid_and_corrupt_inputs()) {
         return EXIT_FAILURE;
@@ -2928,6 +3425,9 @@ int main(void) {
         return EXIT_FAILURE;
     }
     if (!test_safe_scaling_and_fit_to_hoop()) {
+        return EXIT_FAILURE;
+    }
+    if (!test_draw_x_profile_pick_and_continuous_chaining()) {
         return EXIT_FAILURE;
     }
     if (!test_optional_real_directory()) {

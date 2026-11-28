@@ -366,10 +366,12 @@ static bool load_design_into_editor(
     const int message_written = snprintf(
         message,
         sizeof(message),
-        "Loaded %.80s | Grid %.1fmm %dx",
+        "Loaded %.64s | Grid %.1fmm %dx Top:%s %s",
         basename_of_path(file_path),
         (double)state->grid.cross_pitch_units * 0.1,
-        state->grid.cross_passes
+        state->grid.cross_passes,
+        cross_top_diagonal_label(state->grid.top_diagonal),
+        cross_stitch_style_label(state->grid.cross_style)
     );
     if (message_written > 0 && (size_t)message_written < sizeof(message)) {
         set_status_message(state, message);
@@ -691,6 +693,8 @@ static void commit_floating_fragment(AppHost *host, EditorState *state, bool kee
 static void open_strip_modal(EditorState *state) {
     state->strip_pattern.pitch_units = state->grid.cross_pitch_units;
     state->strip_pattern.passes = state->grid.cross_passes;
+    state->strip_pattern.top_diagonal = state->grid.top_diagonal;
+    state->strip_pattern.cross_style = state->grid.cross_style;
     if (state->active_color_block_index < state->design.block_count) {
         const uint8_t block_janome =
             state->design.blocks[state->active_color_block_index].janome_color_index;
@@ -1170,7 +1174,19 @@ static void execute_toolbar_command(
             state->has_box_selection = false;
             clear_live_preview(state);
             clear_hover_preview(state);
-            set_status_message(state, "Draw X: LMB draw cross on grid, RMB erase cross");
+            {
+                char message[160] = {};
+                (void)snprintf(
+                    message,
+                    sizeof(message),
+                    "Draw X (%.1fmm %dx Top:%s %s): LMB draw, RMB erase, X=Top, D=Style",
+                    (double)state->grid.cross_pitch_units * 0.1,
+                    state->grid.cross_passes,
+                    cross_top_diagonal_label(state->grid.top_diagonal),
+                    cross_stitch_style_label(state->grid.cross_style)
+                );
+                set_status_message(state, message);
+            }
             break;
         case COMMAND_OPEN_STRIP_MODAL:
             open_strip_modal(state);
@@ -1212,7 +1228,7 @@ static void execute_toolbar_command(
             break;
         case COMMAND_TOOL_PICK:
             state->active_tool = TOOL_PICK_COLOR;
-            set_status_message(state, "Pick: click any stitch to select its color block");
+            set_status_message(state, "Pick: click any cross/stitch to copy its color and cross profile");
             break;
         case COMMAND_OPEN_FILE_DIALOG:
             request_open_with_dirty_guard(host, state);
@@ -1430,7 +1446,47 @@ static void execute_toolbar_command(
             if (state->grid.cross_passes > MAX_CROSS_PASSES) {
                 state->grid.cross_passes = MIN_CROSS_PASSES;
             }
-            state->needs_redraw = true;
+            {
+                char message[64] = {};
+                (void)snprintf(message, sizeof(message), "Cross passes: %dx", state->grid.cross_passes);
+                set_status_message(state, message);
+            }
+            break;
+        case COMMAND_TOGGLE_CROSS_TOP_DIAGONAL:
+            if (state->grid.top_diagonal == CROSS_TOP_BACKSLASH) {
+                state->grid.top_diagonal = CROSS_TOP_SLASH;
+            } else {
+                state->grid.top_diagonal = CROSS_TOP_BACKSLASH;
+            }
+            {
+                char message[64] = {};
+                (void)snprintf(
+                    message,
+                    sizeof(message),
+                    "Cross top diagonal: %s",
+                    cross_top_diagonal_label(state->grid.top_diagonal)
+                );
+                set_status_message(state, message);
+            }
+            break;
+        case COMMAND_CYCLE_CROSS_STYLE:
+            if (state->grid.cross_style == CROSS_STYLE_EDGE) {
+                state->grid.cross_style = CROSS_STYLE_CENTER;
+            } else if (state->grid.cross_style == CROSS_STYLE_CENTER) {
+                state->grid.cross_style = CROSS_STYLE_LAYERED;
+            } else {
+                state->grid.cross_style = CROSS_STYLE_EDGE;
+            }
+            {
+                char message[64] = {};
+                (void)snprintf(
+                    message,
+                    sizeof(message),
+                    "Cross style: %s",
+                    cross_stitch_style_label(state->grid.cross_style)
+                );
+                set_status_message(state, message);
+            }
             break;
         case COMMAND_CYCLE_VIEW_MODE:
             if (state->view_mode == VIEW_MODE_THREAD) {
@@ -1728,6 +1784,8 @@ static void handle_strip_command(
                 state->grid = detect_cross_stitch_grid(&state->design);
                 state->grid.cross_pitch_units = state->strip_pattern.pitch_units;
                 state->grid.cross_passes = state->strip_pattern.passes;
+                state->grid.top_diagonal = state->strip_pattern.top_diagonal;
+                state->grid.cross_style = state->strip_pattern.cross_style;
                 clear_pending_discard(host);
                 editor_mark_design_changed(state, true);
                 history_clear(&state->history);
@@ -2153,20 +2211,38 @@ static void handle_canvas_tool_mouse_down(
 
     if (state->active_tool == TOOL_PICK_COLOR && mouse_button == SDL_BUTTON_LEFT) {
         editor_ensure_spatial_index(state);
-        size_t picked_chain = 0U;
-        if (find_nearest_chain_at_point_indexed(
+        CrossGridInfo picked_profile = state->grid;
+        size_t block_index = SIZE_MAX;
+        bool matched_cross = false;
+        if (detect_cross_profile_at_point(
                 &state->design,
                 &state->spatial_index,
                 world_x,
                 world_y,
-                state->grid.cross_pitch_units * 2,
-                &picked_chain
-            )) {
-            const size_t block_index = state->design.chains[picked_chain].color_block_index;
-            if (block_index < state->design.block_count) {
-                state->active_color_block_index = block_index;
-                const ColorBlock block = state->design.blocks[block_index];
-                char message[128] = {};
+                state->grid,
+                &picked_profile,
+                &block_index,
+                &matched_cross
+            ) &&
+            block_index < state->design.block_count) {
+            state->active_color_block_index = block_index;
+            const ColorBlock block = state->design.blocks[block_index];
+            char message[160] = {};
+            if (matched_cross) {
+                state->grid = picked_profile;
+                state->preview_dirty = true;
+                (void)snprintf(
+                    message,
+                    sizeof(message),
+                    "Picked Block #%zu (JEF #%02u) | %.1fmm %dx Top:%s %s",
+                    block_index + 1U,
+                    (unsigned int)block.janome_color_index,
+                    (double)state->grid.cross_pitch_units * 0.1,
+                    state->grid.cross_passes,
+                    cross_top_diagonal_label(state->grid.top_diagonal),
+                    cross_stitch_style_label(state->grid.cross_style)
+                );
+            } else {
                 (void)snprintf(
                     message,
                     sizeof(message),
@@ -2177,8 +2253,8 @@ static void handle_canvas_tool_mouse_down(
                     (unsigned int)block.display_color.green,
                     (unsigned int)block.display_color.blue
                 );
-                set_status_message(state, message);
             }
+            set_status_message(state, message);
         }
         return;
     }
@@ -3121,6 +3197,12 @@ static void handle_key_down(
             break;
         case SDLK_P:
             execute_toolbar_command(host, state, COMMAND_CYCLE_PASSES, canvas_width, canvas_height);
+            break;
+        case SDLK_X:
+            execute_toolbar_command(host, state, COMMAND_TOGGLE_CROSS_TOP_DIAGONAL, canvas_width, canvas_height);
+            break;
+        case SDLK_D:
+            execute_toolbar_command(host, state, COMMAND_CYCLE_CROSS_STYLE, canvas_width, canvas_height);
             break;
         case SDLK_LEFTBRACKET:
             execute_toolbar_command(host, state, COMMAND_PITCH_DECREASE, canvas_width, canvas_height);

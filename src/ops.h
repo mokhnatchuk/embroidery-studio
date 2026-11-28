@@ -35,6 +35,18 @@ typedef struct {
 } ScaleDesignReport;
 
 CrossGridInfo detect_cross_stitch_grid(const StitchDesign *design);
+bool detect_cross_profile_at_point(
+    const StitchDesign *design,
+    const DesignSpatialIndex *index,
+    int32_t world_x,
+    int32_t world_y,
+    CrossGridInfo fallback_grid,
+    CrossGridInfo *profile_out,
+    size_t *block_index_out,
+    bool *matched_cross_out
+);
+const char *cross_top_diagonal_label(CrossTopDiagonal top_diagonal);
+const char *cross_stitch_style_label(CrossStitchStyle cross_style);
 
 bool is_cross_diagonal_for_pitch(
     StitchPoint start_point,

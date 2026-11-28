@@ -1685,7 +1685,7 @@ EditorLayout compute_editor_layout(
         const int32_t row_step = scale_ui_px(ui_scale, 33);
         char label_buf[32] = {};
 
-        /* Row 1: Grid pitch (- / value / +) and passes (1x..6x). */
+        /* Row 1: Grid pitch (- / value / +) and passes (1x..8x). */
         const int32_t r1_w1 = scale_ui_px(ui_scale, 42);
         const int32_t r1_w2 = scale_ui_px(ui_scale, 88);
         const int32_t r1_w3 = scale_ui_px(ui_scale, 42);
@@ -1696,6 +1696,20 @@ EditorLayout compute_editor_layout(
         add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + r1_w1 + r1_w2 + 2 * prop_gap, prop_y, r1_w3, row_h, COMMAND_PITCH_INCREASE, "P+", false, false, false, false, false, no_swatch);
         (void)snprintf(label_buf, sizeof(label_buf), "%dx", state->grid.cross_passes);
         add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + r1_w1 + r1_w2 + r1_w3 + 3 * prop_gap, prop_y, r1_w4, row_h, COMMAND_CYCLE_PASSES, label_buf, false, false, false, false, false, no_swatch);
+        prop_y += row_step;
+
+        /* Row 2: Detected/manual cross profile: top diagonal (\ or /) and stitch style. */
+        const int32_t prof_w1 = (inner_w - prop_gap) / 2;
+        const int32_t prof_w2 = inner_w - prop_gap - prof_w1;
+        (void)snprintf(label_buf, sizeof(label_buf), "Top:%s", cross_top_diagonal_label(state->grid.top_diagonal));
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x, prop_y, prof_w1, row_h, COMMAND_TOGGLE_CROSS_TOP_DIAGONAL, label_buf, state->grid.top_diagonal == CROSS_TOP_SLASH, false, false, false, false, no_swatch);
+        const char *short_style_label = "Sty:Edge";
+        if (state->grid.cross_style == CROSS_STYLE_CENTER) {
+            short_style_label = "Sty:Ctr";
+        } else if (state->grid.cross_style == CROSS_STYLE_LAYERED) {
+            short_style_label = "Sty:Lay";
+        }
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + prof_w1 + prop_gap, prop_y, prof_w2, row_h, COMMAND_CYCLE_CROSS_STYLE, short_style_label, state->grid.cross_style != CROSS_STYLE_EDGE, false, false, false, false, no_swatch);
         prop_y += row_step;
 
         /* Row 2: Thread thickness, Hoop preset, Rotate hoop. */
@@ -3381,6 +3395,25 @@ static void render_draw_x_cursor_preview(
         return;
     }
 
+    int32_t bottom_x0 = left_edge;
+    int32_t bottom_y0 = bottom_edge;
+    int32_t bottom_x1 = right_edge;
+    int32_t bottom_y1 = top_edge;
+    int32_t top_x0 = left_edge;
+    int32_t top_y0 = top_edge;
+    int32_t top_x1 = right_edge;
+    int32_t top_y1 = bottom_edge;
+    if (state->grid.top_diagonal == CROSS_TOP_SLASH) {
+        bottom_x0 = left_edge;
+        bottom_y0 = top_edge;
+        bottom_x1 = right_edge;
+        bottom_y1 = bottom_edge;
+        top_x0 = left_edge;
+        top_y0 = bottom_edge;
+        top_x1 = right_edge;
+        top_y1 = top_edge;
+    }
+
     if (state->view_mode == VIEW_MODE_THREAD) {
         draw_blended_rectangle(canvas, left_edge, top_edge, right_edge - left_edge + 1, bottom_edge - top_edge + 1, preview_rgb.red, preview_rgb.green, preview_rgb.blue, 55U);
         uint32_t preview_core = cross_color;
@@ -3389,19 +3422,19 @@ static void render_draw_x_cursor_preview(
         const int32_t preview_stroke =
             compute_thread_stroke_px(state->thread_thickness_index, state->camera.pixels_per_unit);
         if (preview_stroke >= 3) {
-            draw_thread_capsule_clipped(canvas, left_edge, top_edge, right_edge, bottom_edge, preview_stroke, preview_core, preview_outline);
-            draw_thread_capsule_clipped(canvas, right_edge, top_edge, left_edge, bottom_edge, preview_stroke, preview_core, preview_outline);
+            draw_thread_capsule_clipped(canvas, bottom_x0, bottom_y0, bottom_x1, bottom_y1, preview_stroke, preview_core, preview_outline);
+            draw_thread_capsule_clipped(canvas, top_x0, top_y0, top_x1, top_y1, preview_stroke, preview_core, preview_outline);
         } else {
-            draw_thick_line_clipped(canvas, left_edge, top_edge, right_edge, bottom_edge, preview_core);
-            draw_thick_line_clipped(canvas, right_edge, top_edge, left_edge, bottom_edge, preview_core);
+            draw_thick_line_clipped(canvas, bottom_x0, bottom_y0, bottom_x1, bottom_y1, preview_core);
+            draw_thick_line_clipped(canvas, top_x0, top_y0, top_x1, top_y1, preview_core);
         }
         draw_rectangle_outline(canvas, left_edge, top_edge, right_edge - left_edge + 1, bottom_edge - top_edge + 1, cross_color, 0);
         return;
     }
 
     draw_blended_rectangle(canvas, left_edge, top_edge, right_edge - left_edge + 1, bottom_edge - top_edge + 1, preview_rgb.red, preview_rgb.green, preview_rgb.blue, 70U);
-    draw_thick_line_clipped(canvas, left_edge, top_edge, right_edge, bottom_edge, cross_color);
-    draw_thick_line_clipped(canvas, right_edge, top_edge, left_edge, bottom_edge, cross_color);
+    draw_thick_line_clipped(canvas, bottom_x0, bottom_y0, bottom_x1, bottom_y1, cross_color);
+    draw_thick_line_clipped(canvas, top_x0, top_y0, top_x1, top_y1, cross_color);
     draw_rectangle_outline(canvas, left_edge, top_edge, right_edge - left_edge + 1, bottom_edge - top_edge + 1, cross_color, 0);
 }
 
@@ -3570,6 +3603,8 @@ static uint64_t compute_ui_chrome_signature(
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->drop_merge_mode);
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->grid.cross_pitch_units);
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->grid.cross_passes);
+    hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->grid.top_diagonal);
+    hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->grid.cross_style);
     hash_value = fnv1a_mix_u64(hash_value, bits_sim);
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->active_color_block_index);
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->color_scroll_offset);
@@ -4159,6 +4194,8 @@ void init_default_editor_state(EditorState *state) {
     state->grid.cross_pitch_units = DEFAULT_CROSS_PITCH_UNITS;
     state->grid.cross_passes = 3;
     state->grid.raw_detected_passes = 3;
+    state->grid.top_diagonal = CROSS_TOP_BACKSLASH;
+    state->grid.cross_style = CROSS_STYLE_EDGE;
 
     state->strip_pattern.width = 5;
     state->strip_pattern.height = 5;
@@ -4166,6 +4203,8 @@ void init_default_editor_state(EditorState *state) {
     state->strip_pattern.repeat_y = 6;
     state->strip_pattern.pitch_units = DEFAULT_CROSS_PITCH_UNITS;
     state->strip_pattern.passes = 3;
+    state->strip_pattern.top_diagonal = CROSS_TOP_BACKSLASH;
+    state->strip_pattern.cross_style = CROSS_STYLE_EDGE;
     state->strip_active_color = 10U;
 
     state->active_tool = TOOL_SELECT_ELEMENT;

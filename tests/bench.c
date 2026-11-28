@@ -308,6 +308,16 @@ int main(int argument_count, char **argument_values) {
     g_count_allocations = false;
     editor_cancel_selection_drag(&state);
 
+    /* 6. Benchmark continuous Draw X stroke appending 64 crosses onto the 200k+ design. */
+    const size_t draw_block = state.design.block_count - 1U;
+    const size_t chains_before_draw = state.design.chain_count;
+    const double draw_x_start = monotonic_milliseconds();
+    for (int32_t step = 0; step < 64; step += 1) {
+        (void)draw_single_cross_into_design(&state.design, state.grid, 200 + step, 200, draw_block);
+    }
+    const double draw_x_avg_ms = (monotonic_milliseconds() - draw_x_start) / 64.0;
+    const size_t draw_x_added_chains = state.design.chain_count - chains_before_draw;
+
     printf(
         "Benchmark (%zu stitches, %zu chains, 1920x1080):\n"
         "  SpatialIndex build : %.3f ms\n"
@@ -318,7 +328,8 @@ int main(int argument_count, char **argument_values) {
         "  Sel X frame        : %.4f ms (allocs=%zu)\n"
         "  Cached Cut mask    : %.4f ms (allocs=%zu)\n"
         "  Selection drag     : %.4f ms (allocs=%zu)\n"
-        "  Large drag (%5zu): %.4f ms (allocs=%zu)\n",
+        "  Large drag (%5zu): %.4f ms (allocs=%zu)\n"
+        "  Draw X 64-stroke   : %.4f ms/cross (+%zu chain)\n",
         stats.stitch_count,
         stats.chain_count,
         index_ms,
@@ -337,7 +348,9 @@ int main(int argument_count, char **argument_values) {
         drag_frame_allocs,
         large_drag_segments,
         large_drag_avg_ms,
-        large_drag_allocs
+        large_drag_allocs,
+        draw_x_avg_ms,
+        draw_x_added_chains
     );
 
     if (stats.stitch_count < 200000U ||
@@ -353,7 +366,9 @@ int main(int argument_count, char **argument_values) {
         elem_frame_avg_ms >= 1.0 ||
         cross_frame_avg_ms >= 1.0 ||
         drag_frame_avg_ms >= 1.0 ||
-        large_drag_avg_ms >= 1.0) {
+        large_drag_avg_ms >= 1.0 ||
+        draw_x_avg_ms >= 1.0 ||
+        draw_x_added_chains != 1U) {
         (void)fprintf(stderr, "BENCHMARK CRITERIA FAILED\n");
         goto cleanup;
     }

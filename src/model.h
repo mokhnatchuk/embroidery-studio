@@ -32,7 +32,7 @@ constexpr int32_t DEFAULT_CROSS_PITCH_UNITS = 18;
 constexpr double MIN_DESIGN_SCALE_FACTOR = 0.10;
 constexpr double MAX_DESIGN_SCALE_FACTOR = 4.00;
 constexpr int32_t MIN_CROSS_PASSES = 1;
-constexpr int32_t MAX_CROSS_PASSES = 6;
+constexpr int32_t MAX_CROSS_PASSES = 8;
 constexpr int32_t STRIP_MAX_GRID_DIM = 64;
 constexpr int32_t STRIP_MAX_REPEAT = 64;
 constexpr size_t STRIP_MAX_EXPANDED_CELLS = 262144U;
@@ -128,12 +128,25 @@ typedef struct {
     uint64_t geometry_revision;
 } StitchDesign;
 
+typedef enum : uint8_t {
+    CROSS_TOP_BACKSLASH = 0U,
+    CROSS_TOP_SLASH = 1U
+} CrossTopDiagonal;
+
+typedef enum : uint8_t {
+    CROSS_STYLE_EDGE = 0U,
+    CROSS_STYLE_CENTER = 1U,
+    CROSS_STYLE_LAYERED = 2U
+} CrossStitchStyle;
+
 typedef struct {
     int32_t cross_pitch_units;
     int32_t grid_origin_x;
     int32_t grid_origin_y;
     int32_t cross_passes;
     int32_t raw_detected_passes;
+    CrossTopDiagonal top_diagonal;
+    CrossStitchStyle cross_style;
     size_t diagonal_stitch_count;
     bool detected_from_design;
 } CrossGridInfo;
@@ -145,6 +158,8 @@ typedef struct {
     int32_t repeat_y;
     int32_t pitch_units;
     int32_t passes;
+    CrossTopDiagonal top_diagonal;
+    CrossStitchStyle cross_style;
     uint8_t cells[STRIP_MAX_GRID_DIM * STRIP_MAX_GRID_DIM];
 } StripPattern;
 

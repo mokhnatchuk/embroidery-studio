@@ -802,18 +802,25 @@ static bool emit_jef_chain(
     int64_t shift_y,
     ByteBuffer *stitch_stream,
     int64_t *needle_x,
-    int64_t *needle_y
+    int64_t *needle_y,
+    bool has_previous_chain_in_block
 ) {
     const StitchPoint first_point = design->points[chain.point_offset];
     const int64_t start_jef_x = (int64_t)first_point.position_x + shift_x;
     const int64_t start_jef_y = -((int64_t)first_point.position_y + shift_y);
 
-    if (!emit_jef_jump_sequence(stitch_stream, needle_x, needle_y, start_jef_x, start_jef_y)) {
-        return false;
+    const bool already_at_start = (start_jef_x == *needle_x && start_jef_y == *needle_y);
+    const bool need_jump = !already_at_start || (has_previous_chain_in_block && chain.start_was_cut);
+    if (need_jump) {
+        if (!emit_jef_jump_sequence(stitch_stream, needle_x, needle_y, start_jef_x, start_jef_y)) {
+            return false;
+        }
     }
-    const uint8_t anchor_stitch[2] = {0x00U, 0x00U};
-    if (!byte_buffer_append(stitch_stream, anchor_stitch, sizeof(anchor_stitch))) {
-        return false;
+    if (!has_previous_chain_in_block || need_jump) {
+        const uint8_t anchor_stitch[2] = {0x00U, 0x00U};
+        if (!byte_buffer_append(stitch_stream, anchor_stitch, sizeof(anchor_stitch))) {
+            return false;
+        }
     }
 
     for (size_t local_index = 1U; local_index < chain.point_count; local_index += 1U) {
@@ -1190,7 +1197,10 @@ bool write_jef_file(const StitchDesign *design, const char *output_path) {
             goto cleanup;
         }
         const StitchChain chain = design->chains[chain_index];
-        if (emitted_block_index != SIZE_MAX && chain.color_block_index != emitted_block_index) {
+        bool has_previous_chain_in_block = true;
+        if (emitted_block_index == SIZE_MAX) {
+            has_previous_chain_in_block = false;
+        } else if (chain.color_block_index != emitted_block_index) {
             const uint8_t color_change_command[4] = {0x80U, 0x01U, 0x00U, 0x00U};
             if (!byte_buffer_append(
                     &stitch_stream,
@@ -1199,6 +1209,7 @@ bool write_jef_file(const StitchDesign *design, const char *output_path) {
                 )) {
                 goto cleanup;
             }
+            has_previous_chain_in_block = false;
         }
         emitted_block_index = chain.color_block_index;
 
@@ -1209,7 +1220,8 @@ bool write_jef_file(const StitchDesign *design, const char *output_path) {
                 shift_y,
                 &stitch_stream,
                 &needle_x,
-                &needle_y
+                &needle_y,
+                has_previous_chain_in_block
             )) {
             goto cleanup;
         }
@@ -1449,26 +1461,32 @@ static bool emit_pec_chain(
     if (jump_abs_y < 0LL) {
         jump_abs_y = -jump_abs_y;
     }
+    const bool already_at_start = (start_x == *needle_x && start_y == *needle_y);
     const bool emit_trim =
         has_previous_chain_in_block &&
         (chain.start_was_cut || jump_abs_x > 30LL || jump_abs_y > 30LL);
+    const bool need_move = !already_at_start || emit_trim;
 
-    if (!emit_pec_move_sequence(
-            stitch_stream,
-            needle_x,
-            needle_y,
-            start_x,
-            start_y,
-            emit_trim,
-            has_previous_chain_in_block
-        )) {
-        return false;
+    if (need_move) {
+        if (!emit_pec_move_sequence(
+                stitch_stream,
+                needle_x,
+                needle_y,
+                start_x,
+                start_y,
+                emit_trim,
+                emit_trim
+            )) {
+            return false;
+        }
     }
 
-    /* Drop needle at the first point of the chain so parser opens chain at exact coordinates. */
-    const uint8_t anchor_stitch[2] = {0x00U, 0x00U};
-    if (!byte_buffer_append(stitch_stream, anchor_stitch, sizeof(anchor_stitch))) {
-        return false;
+    /* Drop needle at the first point when starting a new block or after a jump/trim. */
+    if (!has_previous_chain_in_block || need_move) {
+        const uint8_t anchor_stitch[2] = {0x00U, 0x00U};
+        if (!byte_buffer_append(stitch_stream, anchor_stitch, sizeof(anchor_stitch))) {
+            return false;
+        }
     }
 
     for (size_t local_index = 1U; local_index < chain.point_count; local_index += 1U) {
