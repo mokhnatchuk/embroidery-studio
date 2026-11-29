@@ -33,6 +33,7 @@ constexpr double MIN_DESIGN_SCALE_FACTOR = 0.10;
 constexpr double MAX_DESIGN_SCALE_FACTOR = 4.00;
 constexpr int32_t MIN_CROSS_PASSES = 1;
 constexpr int32_t MAX_CROSS_PASSES = 8;
+constexpr int32_t DEFAULT_CROSS_PASSES = 3;
 constexpr int32_t STRIP_MAX_GRID_DIM = 64;
 constexpr int32_t STRIP_MAX_REPEAT = 64;
 constexpr size_t STRIP_MAX_EXPANDED_CELLS = 262144U;
@@ -143,6 +144,9 @@ typedef enum : uint8_t {
     CROSS_ROUTE_DANISH = 0U,
     CROSS_ROUTE_ZIGZAG = 1U
 } CrossRouteMode;
+
+constexpr CrossStitchStyle DEFAULT_CROSS_STYLE = CROSS_STYLE_EDGE;
+constexpr CrossRouteMode DEFAULT_CROSS_ROUTE_MODE = CROSS_ROUTE_ZIGZAG;
 
 constexpr size_t MAX_SAMPLED_VISITS = 8U;
 constexpr size_t MAX_SAMPLED_POINTS = 128U;

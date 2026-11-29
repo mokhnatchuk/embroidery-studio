@@ -4329,11 +4329,11 @@ void init_default_editor_state(EditorState *state) {
     state->ui_scale = 1.0;
     (void)init_ui_font(&state->ui_font, UI_FONT_BASE_PIXEL_SIZE);
     state->grid.cross_pitch_units = DEFAULT_CROSS_PITCH_UNITS;
-    state->grid.cross_passes = 3;
-    state->grid.raw_detected_passes = 3;
+    state->grid.cross_passes = DEFAULT_CROSS_PASSES;
+    state->grid.raw_detected_passes = DEFAULT_CROSS_PASSES;
     state->grid.top_diagonal = CROSS_TOP_BACKSLASH;
-    state->grid.cross_style = CROSS_STYLE_EDGE;
-    state->grid.route_mode = CROSS_ROUTE_DANISH;
+    state->grid.cross_style = DEFAULT_CROSS_STYLE;
+    state->grid.route_mode = DEFAULT_CROSS_ROUTE_MODE;
     state->grid.use_sampled_template = false;
 
     state->strip_pattern.width = 5;
@@ -4341,10 +4341,10 @@ void init_default_editor_state(EditorState *state) {
     state->strip_pattern.repeat_x = 1;
     state->strip_pattern.repeat_y = 6;
     state->strip_pattern.pitch_units = DEFAULT_CROSS_PITCH_UNITS;
-    state->strip_pattern.passes = 3;
+    state->strip_pattern.passes = DEFAULT_CROSS_PASSES;
     state->strip_pattern.top_diagonal = CROSS_TOP_BACKSLASH;
-    state->strip_pattern.cross_style = CROSS_STYLE_EDGE;
-    state->strip_pattern.route_mode = CROSS_ROUTE_DANISH;
+    state->strip_pattern.cross_style = DEFAULT_CROSS_STYLE;
+    state->strip_pattern.route_mode = DEFAULT_CROSS_ROUTE_MODE;
     state->strip_active_color = 10U;
 
     state->active_tool = TOOL_SELECT_ELEMENT;

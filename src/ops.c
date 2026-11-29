@@ -253,13 +253,128 @@ static bool cells_are_adjacent_8(int32_t col_a, int32_t row_a, int32_t col_b, in
     return delta_col <= 1LL && delta_row <= 1LL && !(delta_col == 0LL && delta_row == 0LL);
 }
 
+static bool point_is_near_cell_corner(
+    StitchPoint point,
+    int32_t cell_x,
+    int32_t cell_y,
+    int32_t pitch
+) {
+    const int64_t rel_x = (int64_t)point.position_x - (int64_t)cell_x;
+    const int64_t rel_y = (int64_t)point.position_y - (int64_t)cell_y;
+    int64_t err_x0 = rel_x;
+    if (err_x0 < 0LL) {
+        err_x0 = -err_x0;
+    }
+    int64_t err_x1 = rel_x - (int64_t)pitch;
+    if (err_x1 < 0LL) {
+        err_x1 = -err_x1;
+    }
+    int64_t err_y0 = rel_y;
+    if (err_y0 < 0LL) {
+        err_y0 = -err_y0;
+    }
+    int64_t err_y1 = rel_y - (int64_t)pitch;
+    if (err_y1 < 0LL) {
+        err_y1 = -err_y1;
+    }
+    return (err_x0 <= 2LL || err_x1 <= 2LL) && (err_y0 <= 2LL || err_y1 <= 2LL);
+}
+
+static bool point_is_near_cell_center(
+    StitchPoint point,
+    int32_t cell_x,
+    int32_t cell_y,
+    int32_t pitch
+) {
+    int64_t err_x = ((int64_t)point.position_x - (int64_t)cell_x) * 2LL - (int64_t)pitch;
+    if (err_x < 0LL) {
+        err_x = -err_x;
+    }
+    int64_t err_y = ((int64_t)point.position_y - (int64_t)cell_y) * 2LL - (int64_t)pitch;
+    if (err_y < 0LL) {
+        err_y = -err_y;
+    }
+    return err_x <= 4LL && err_y <= 4LL;
+}
+
+static bool segment_is_cell_center_connector(
+    StitchPoint first_point,
+    StitchPoint second_point,
+    int32_t cell_x,
+    int32_t cell_y,
+    int32_t pitch
+) {
+    if (!is_cross_center_connector(first_point, second_point, pitch)) {
+        return false;
+    }
+    const bool first_to_center =
+        point_is_near_cell_corner(first_point, cell_x, cell_y, pitch) &&
+        point_is_near_cell_center(second_point, cell_x, cell_y, pitch);
+    const bool center_to_second =
+        point_is_near_cell_center(first_point, cell_x, cell_y, pitch) &&
+        point_is_near_cell_corner(second_point, cell_x, cell_y, pitch);
+    return first_to_center || center_to_second;
+}
+
+static bool segments_form_half_diag_v_turn(
+    StitchPoint p0,
+    StitchPoint p1,
+    StitchPoint p2,
+    int32_t half_pitch
+) {
+    const int64_t dx1 = (int64_t)p1.position_x - (int64_t)p0.position_x;
+    const int64_t dy1 = (int64_t)p1.position_y - (int64_t)p0.position_y;
+    const int64_t dx2 = (int64_t)p2.position_x - (int64_t)p1.position_x;
+    const int64_t dy2 = (int64_t)p2.position_y - (int64_t)p1.position_y;
+    int64_t ax1 = dx1;
+    if (ax1 < 0LL) {
+        ax1 = -ax1;
+    }
+    int64_t ay1 = dy1;
+    if (ay1 < 0LL) {
+        ay1 = -ay1;
+    }
+    int64_t ax2 = dx2;
+    if (ax2 < 0LL) {
+        ax2 = -ax2;
+    }
+    int64_t ay2 = dy2;
+    if (ay2 < 0LL) {
+        ay2 = -ay2;
+    }
+    int64_t e1x = ax1 - (int64_t)half_pitch;
+    if (e1x < 0LL) {
+        e1x = -e1x;
+    }
+    int64_t e1y = ay1 - (int64_t)half_pitch;
+    if (e1y < 0LL) {
+        e1y = -e1y;
+    }
+    int64_t e2x = ax2 - (int64_t)half_pitch;
+    if (e2x < 0LL) {
+        e2x = -e2x;
+    }
+    int64_t e2y = ay2 - (int64_t)half_pitch;
+    if (e2y < 0LL) {
+        e2y = -e2y;
+    }
+    if (e1x > 2LL || e1y > 2LL || e2x > 2LL || e2y > 2LL) {
+        return false;
+    }
+    /* Exactly one axis flips sign for a 90-degree Center-V turn. */
+    const bool flip_x = ((dx1 > 0LL) != (dx2 > 0LL));
+    const bool flip_y = ((dy1 > 0LL) != (dy2 > 0LL));
+    return flip_x != flip_y;
+}
+
 CrossGridInfo detect_cross_stitch_grid(const StitchDesign *design) {
     CrossGridInfo grid = {};
     grid.cross_pitch_units = DEFAULT_CROSS_PITCH_UNITS;
-    grid.cross_passes = 3;
-    grid.raw_detected_passes = 3;
+    grid.cross_passes = DEFAULT_CROSS_PASSES;
+    grid.raw_detected_passes = DEFAULT_CROSS_PASSES;
     grid.top_diagonal = CROSS_TOP_BACKSLASH;
-    grid.cross_style = CROSS_STYLE_EDGE;
+    grid.cross_style = DEFAULT_CROSS_STYLE;
+    grid.route_mode = DEFAULT_CROSS_ROUTE_MODE;
 
     CrossCellStat *cell_table = nullptr;
     size_t pitch_histogram[MAX_CROSS_PITCH_UNITS + 1] = {};
@@ -342,6 +457,40 @@ CrossGridInfo detect_cross_stitch_grid(const StitchDesign *design) {
         best_pitch_hits = best_paired_hits;
         diagonal_count = paired_diagonal_count;
         use_paired_half_diagonals = true;
+    } else if (best_pitch * 2 <= MAX_CROSS_PITCH_UNITS) {
+        /* Guard against >= 2.0 mm 1x/2x Embird Center-V half-diagonals outvoting full diagonals. */
+        int32_t double_peak_pitch = best_pitch * 2;
+        size_t double_peak_votes = 0U;
+        size_t double_window_votes = 0U;
+        int32_t double_lo = best_pitch * 2 - 1;
+        int32_t double_hi = best_pitch * 2 + 1;
+        if (double_hi > MAX_CROSS_PITCH_UNITS) {
+            double_hi = MAX_CROSS_PITCH_UNITS;
+        }
+        for (int32_t cand = double_lo; cand <= double_hi; cand += 1) {
+            double_window_votes += pitch_histogram[cand];
+            if (pitch_histogram[cand] > double_peak_votes) {
+                double_peak_votes = pitch_histogram[cand];
+                double_peak_pitch = cand;
+            }
+        }
+        if (double_window_votes >= 16U && double_window_votes * 3U >= best_pitch_votes) {
+            size_t half_v_pairs = 0U;
+            for (size_t c_idx = 0U; c_idx < design->chain_count; c_idx += 1U) {
+                const StitchChain chain = design->chains[c_idx];
+                const StitchPoint *pts = &design->points[chain.point_offset];
+                for (size_t loc = 0U; loc + 2U < chain.point_count; loc += 1U) {
+                    if (segments_form_half_diag_v_turn(pts[loc], pts[loc + 1U], pts[loc + 2U], best_pitch)) {
+                        half_v_pairs += 1U;
+                        loc += 1U;
+                    }
+                }
+            }
+            if (half_v_pairs * 4U >= best_pitch_hits) {
+                best_pitch = double_peak_pitch;
+                best_pitch_hits = (double_window_votes + 1U) / 2U;
+            }
+        }
     }
 
     grid.diagonal_stitch_count = diagonal_count;
@@ -427,6 +576,29 @@ CrossGridInfo detect_cross_stitch_grid(const StitchDesign *design) {
 
     for (size_t chain_index = 0U; chain_index < design->chain_count; chain_index += 1U) {
         const StitchChain chain = design->chains[chain_index];
+        if (chain.point_count < 2U) {
+            continue;
+        }
+        const StitchPoint *chain_pts = &design->points[chain.point_offset];
+        size_t body_start = 0U;
+        size_t body_end = chain.point_count;
+        bool has_start_lock = false;
+        bool has_end_lock = false;
+        detect_chain_lock_bounds(
+            chain_pts,
+            chain.point_count,
+            chain.start_was_cut,
+            chain.end_was_cut,
+            &body_start,
+            &body_end,
+            &has_start_lock,
+            &has_end_lock
+        );
+        if (body_end <= body_start + 1U) {
+            body_start = 0U;
+            body_end = chain.point_count;
+        }
+
         bool has_prev_diag = false;
         int32_t prev_diag_col = 0;
         int32_t prev_diag_row = 0;
@@ -434,25 +606,25 @@ CrossGridInfo detect_cross_stitch_grid(const StitchDesign *design) {
         size_t edges_since_prev_diag = 0U;
         size_t consecutive_zigzag_steps = 0U;
 
-        for (size_t local_index = 0U; local_index + 1U < chain.point_count; local_index += 1U) {
-            const StitchPoint start_point = design->points[chain.point_offset + local_index];
-            StitchPoint end_point = design->points[chain.point_offset + local_index + 1U];
+        for (size_t local_index = body_start; local_index + 1U < body_end; local_index += 1U) {
+            const StitchPoint start_point = chain_pts[local_index];
+            StitchPoint end_point = chain_pts[local_index + 1U];
             int32_t pitch_value = 0;
             bool matched_diagonal = false;
             if (!use_paired_half_diagonals) {
                 matched_diagonal = measure_diagonal_pitch(start_point, end_point, &pitch_value);
-            } else if (local_index + 2U < chain.point_count) {
-                end_point = design->points[chain.point_offset + local_index + 2U];
+            } else if (local_index + 2U < body_end) {
+                end_point = chain_pts[local_index + 2U];
                 matched_diagonal = measure_paired_half_diagonal_pitch(
                     start_point,
-                    design->points[chain.point_offset + local_index + 1U],
+                    chain_pts[local_index + 1U],
                     end_point,
                     &pitch_value
                 );
                 if (matched_diagonal) {
                     local_index += 1U;
                 } else {
-                    end_point = design->points[chain.point_offset + local_index + 1U];
+                    end_point = chain_pts[local_index + 1U];
                 }
             }
 
@@ -470,22 +642,30 @@ CrossGridInfo detect_cross_stitch_grid(const StitchDesign *design) {
                     const int32_t cell_row = floor_divide_int32(mid_y - grid.grid_origin_y, best_pitch);
                     const uint8_t slope = diagonal_slope_code(start_point, end_point);
 
-                    if (has_prev_diag &&
-                        cells_are_adjacent_8(prev_diag_col, prev_diag_row, cell_col, cell_row)) {
-                        if (edges_since_prev_diag == 0U && slope != prev_diag_slope) {
-                            zigzag_transition_votes += 1U;
-                            consecutive_zigzag_steps += 1U;
-                            if (consecutive_zigzag_steps >= 2U) {
-                                has_three_cell_zigzag_chain = true;
+                    const bool same_cell_repeat =
+                        has_prev_diag &&
+                        cell_col == prev_diag_col &&
+                        cell_row == prev_diag_row &&
+                        slope == prev_diag_slope &&
+                        edges_since_prev_diag == 0U;
+                    if (!same_cell_repeat) {
+                        if (has_prev_diag &&
+                            cells_are_adjacent_8(prev_diag_col, prev_diag_row, cell_col, cell_row)) {
+                            if (edges_since_prev_diag == 0U && slope != prev_diag_slope) {
+                                zigzag_transition_votes += 1U;
+                                consecutive_zigzag_steps += 1U;
+                                if (consecutive_zigzag_steps >= 2U) {
+                                    has_three_cell_zigzag_chain = true;
+                                }
+                            } else if (edges_since_prev_diag == 1U && slope == prev_diag_slope) {
+                                row_transition_votes += 1U;
+                                consecutive_zigzag_steps = 0U;
+                            } else {
+                                consecutive_zigzag_steps = 0U;
                             }
-                        } else if (edges_since_prev_diag == 1U && slope == prev_diag_slope) {
-                            row_transition_votes += 1U;
-                            consecutive_zigzag_steps = 0U;
                         } else {
                             consecutive_zigzag_steps = 0U;
                         }
-                    } else {
-                        consecutive_zigzag_steps = 0U;
                     }
                     has_prev_diag = true;
                     prev_diag_col = cell_col;
@@ -531,23 +711,56 @@ CrossGridInfo detect_cross_stitch_grid(const StitchDesign *design) {
 
             if (!use_paired_half_diagonals &&
                 is_cross_center_connector(start_point, end_point, best_pitch)) {
-                const int32_t mid_x =
-                    (int32_t)(((int64_t)start_point.position_x + (int64_t)end_point.position_x) / 2LL);
-                const int32_t mid_y =
-                    (int32_t)(((int64_t)start_point.position_y + (int64_t)end_point.position_y) / 2LL);
-                const int32_t cell_col = floor_divide_int32(mid_x - grid.grid_origin_x, best_pitch);
-                const int32_t cell_row = floor_divide_int32(mid_y - grid.grid_origin_y, best_pitch);
-                CrossCellStat *slot = find_or_insert_cross_cell_stat(
-                    cell_table,
-                    table_mask,
-                    &occupied_slots,
-                    maximum_occupied_slots,
-                    chain.color_block_index,
-                    cell_col,
-                    cell_row
-                );
-                if (slot != nullptr) {
-                    slot->has_center_connector = true;
+                bool linked_to_cross = false;
+                if (local_index > body_start) {
+                    const StitchPoint prev_pt = chain_pts[local_index - 1U];
+                    int32_t prev_p = 0;
+                    if (is_cross_center_connector(prev_pt, start_point, best_pitch)) {
+                        linked_to_cross = true;
+                    } else if (measure_diagonal_pitch(prev_pt, start_point, &prev_p)) {
+                        int32_t perr = prev_p - best_pitch;
+                        if (perr < 0) {
+                            perr = -perr;
+                        }
+                        if (perr <= 2) {
+                            linked_to_cross = true;
+                        }
+                    }
+                }
+                if (!linked_to_cross && local_index + 2U < body_end) {
+                    const StitchPoint next_pt = chain_pts[local_index + 2U];
+                    int32_t next_p = 0;
+                    if (is_cross_center_connector(end_point, next_pt, best_pitch)) {
+                        linked_to_cross = true;
+                    } else if (measure_diagonal_pitch(end_point, next_pt, &next_p)) {
+                        int32_t nerr = next_p - best_pitch;
+                        if (nerr < 0) {
+                            nerr = -nerr;
+                        }
+                        if (nerr <= 2) {
+                            linked_to_cross = true;
+                        }
+                    }
+                }
+                if (linked_to_cross) {
+                    const int32_t mid_x =
+                        (int32_t)(((int64_t)start_point.position_x + (int64_t)end_point.position_x) / 2LL);
+                    const int32_t mid_y =
+                        (int32_t)(((int64_t)start_point.position_y + (int64_t)end_point.position_y) / 2LL);
+                    const int32_t cell_col = floor_divide_int32(mid_x - grid.grid_origin_x, best_pitch);
+                    const int32_t cell_row = floor_divide_int32(mid_y - grid.grid_origin_y, best_pitch);
+                    CrossCellStat *slot = find_or_insert_cross_cell_stat(
+                        cell_table,
+                        table_mask,
+                        &occupied_slots,
+                        maximum_occupied_slots,
+                        chain.color_block_index,
+                        cell_col,
+                        cell_row
+                    );
+                    if (slot != nullptr) {
+                        slot->has_center_connector = true;
+                    }
                 }
             }
         }
@@ -1026,6 +1239,31 @@ static CrossRouteMode detect_chain_route_mode(
         return CROSS_ROUTE_DANISH;
     }
     const StitchPoint *pts = &design->points[chain.point_offset];
+    size_t body_start = 0U;
+    size_t body_end = chain.point_count;
+    bool has_start_lock = false;
+    bool has_end_lock = false;
+    detect_chain_lock_bounds(
+        pts,
+        chain.point_count,
+        chain.start_was_cut,
+        chain.end_was_cut,
+        &body_start,
+        &body_end,
+        &has_start_lock,
+        &has_end_lock
+    );
+    if (body_end <= body_start + 3U) {
+        body_start = 0U;
+        body_end = chain.point_count;
+    }
+
+    const size_t body_segs = body_end - body_start;
+    const size_t table_cap = compute_power_of_two_buckets(body_segs / 2U + 16U, 65536U);
+    const size_t table_mask = table_cap - 1U;
+    const size_t max_occupied = table_cap / 2U;
+    size_t occupied = 0U;
+    CrossCellStat *cell_table = (CrossCellStat *)calloc(table_cap, sizeof(CrossCellStat));
 
     size_t zigzag_votes = 0U;
     size_t row_votes = 0U;
@@ -1037,11 +1275,20 @@ static CrossRouteMode detect_chain_route_mode(
     size_t consecutive_zigzag = 0U;
     bool has_three_cell_zigzag = false;
 
-    for (size_t local_idx = 0U; local_idx + 1U < chain.point_count; local_idx += 1U) {
+    for (size_t local_idx = body_start; local_idx + 1U < body_end; local_idx += 1U) {
         const StitchPoint p0 = pts[local_idx];
-        const StitchPoint p1 = pts[local_idx + 1U];
+        StitchPoint p1 = pts[local_idx + 1U];
         int32_t seg_pitch = 0;
-        if (measure_diagonal_pitch(p0, p1, &seg_pitch)) {
+        bool is_diag = measure_diagonal_pitch(p0, p1, &seg_pitch);
+        if (!is_diag && local_idx + 2U < body_end) {
+            const StitchPoint p2 = pts[local_idx + 2U];
+            if (measure_paired_half_diagonal_pitch(p0, p1, p2, &seg_pitch)) {
+                p1 = p2;
+                is_diag = true;
+                local_idx += 1U;
+            }
+        }
+        if (is_diag) {
             int32_t pitch_err = seg_pitch - pitch;
             if (pitch_err < 0) {
                 pitch_err = -pitch_err;
@@ -1052,21 +1299,45 @@ static CrossRouteMode detect_chain_route_mode(
                 const int32_t col = floor_divide_int32(mid_x - origin_x, pitch);
                 const int32_t row = floor_divide_int32(mid_y - origin_y, pitch);
                 const uint8_t slope = diagonal_slope_code(p0, p1);
-                if (has_prev && cells_are_adjacent_8(prev_col, prev_row, col, row)) {
-                    if (edges_since_prev == 0U && slope != prev_slope) {
-                        zigzag_votes += 1U;
-                        consecutive_zigzag += 1U;
-                        if (consecutive_zigzag >= 2U) {
-                            has_three_cell_zigzag = true;
+                const bool same_cell_repeat =
+                    has_prev && col == prev_col && row == prev_row &&
+                    slope == prev_slope && edges_since_prev == 0U;
+                if (!same_cell_repeat) {
+                    if (has_prev && cells_are_adjacent_8(prev_col, prev_row, col, row)) {
+                        if (edges_since_prev == 0U && slope != prev_slope) {
+                            zigzag_votes += 1U;
+                            consecutive_zigzag += 1U;
+                            if (consecutive_zigzag >= 2U) {
+                                has_three_cell_zigzag = true;
+                            }
+                        } else if (edges_since_prev == 1U && slope == prev_slope) {
+                            row_votes += 1U;
+                            consecutive_zigzag = 0U;
+                        } else {
+                            consecutive_zigzag = 0U;
                         }
-                    } else if (edges_since_prev == 1U && slope == prev_slope) {
-                        row_votes += 1U;
-                        consecutive_zigzag = 0U;
                     } else {
                         consecutive_zigzag = 0U;
                     }
-                } else {
-                    consecutive_zigzag = 0U;
+                }
+                if (cell_table != nullptr) {
+                    CrossCellStat *slot = find_or_insert_cross_cell_stat(
+                        cell_table,
+                        table_mask,
+                        &occupied,
+                        max_occupied,
+                        chain.color_block_index,
+                        col,
+                        row
+                    );
+                    if (slot != nullptr) {
+                        if (slope == 1U && slot->slash_count < UINT16_MAX) {
+                            slot->slash_count += 1U;
+                        } else if (slope == 2U && slot->backslash_count < UINT16_MAX) {
+                            slot->backslash_count += 1U;
+                        }
+                        slot->last_slope = slope;
+                    }
                 }
                 has_prev = true;
                 prev_col = col;
@@ -1086,10 +1357,63 @@ static CrossRouteMode detect_chain_route_mode(
         }
     }
 
-    if (zigzag_votes > row_votes && zigzag_votes >= 2U && has_three_cell_zigzag) {
+    size_t complete_cells = 0U;
+    size_t top_slash_votes = 0U;
+    size_t top_backslash_votes = 0U;
+    if (cell_table != nullptr) {
+        for (size_t s = 0U; s < table_cap; s += 1U) {
+            if (!cell_table[s].is_occupied ||
+                cell_table[s].slash_count == 0U ||
+                cell_table[s].backslash_count == 0U) {
+                continue;
+            }
+            complete_cells += 1U;
+            if (cell_table[s].last_slope == 1U) {
+                top_slash_votes += 1U;
+            } else if (cell_table[s].last_slope == 2U) {
+                top_backslash_votes += 1U;
+            }
+        }
+        free(cell_table);
+    }
+
+    size_t minority_top = top_slash_votes;
+    if (top_backslash_votes < minority_top) {
+        minority_top = top_backslash_votes;
+    }
+    const bool alternating_top_legs =
+        complete_cells >= 2U &&
+        minority_top > 0U &&
+        minority_top * 3U >= complete_cells;
+
+    if (zigzag_votes > row_votes &&
+        zigzag_votes >= 2U &&
+        (has_three_cell_zigzag || alternating_top_legs)) {
         return CROSS_ROUTE_ZIGZAG;
     }
     return CROSS_ROUTE_DANISH;
+}
+
+static bool pitch_is_half_of_chain_full_pitch(
+    const size_t chain_pitch_hist[MAX_CROSS_PITCH_UNITS + 1],
+    int32_t candidate_pitch
+) {
+    if (candidate_pitch * 2 > MAX_CROSS_PITCH_UNITS) {
+        return false;
+    }
+    int32_t lo = candidate_pitch * 2 - 2;
+    int32_t hi = candidate_pitch * 2 + 2;
+    if (lo < MIN_CROSS_PITCH_UNITS) {
+        lo = MIN_CROSS_PITCH_UNITS;
+    }
+    if (hi > MAX_CROSS_PITCH_UNITS) {
+        hi = MAX_CROSS_PITCH_UNITS;
+    }
+    size_t double_votes = 0U;
+    for (int32_t p = lo; p <= hi; p += 1) {
+        double_votes += chain_pitch_hist[p];
+    }
+    return double_votes >= 4U;
 }
 
 bool detect_cross_profile_at_point(
@@ -1135,6 +1459,19 @@ bool detect_cross_profile_at_point(
     }
     *block_index_out = picked_block;
 
+    /* Collect diagonal pitch histogram of picked_chain so >= 2.0 mm half-diagonals are not mistaken for cell pitch. */
+    size_t picked_chain_pitch_hist[MAX_CROSS_PITCH_UNITS + 1] = {};
+    const StitchChain clicked_chain = design->chains[picked_chain];
+    if (clicked_chain.point_count >= 2U) {
+        const StitchPoint *c_pts = &design->points[clicked_chain.point_offset];
+        for (size_t loc = 0U; loc + 1U < clicked_chain.point_count; loc += 1U) {
+            int32_t cp = 0;
+            if (measure_diagonal_pitch(c_pts[loc], c_pts[loc + 1U], &cp)) {
+                picked_chain_pitch_hist[cp] += 1U;
+            }
+        }
+    }
+
     /* Find the nearest cross diagonal in the picked color block to lock pitch and cell box. */
     const int64_t max_diag_dist_sq = (int64_t)search_radius * (int64_t)search_radius;
     int64_t best_dist_sq = max_diag_dist_sq + 1LL;
@@ -1152,9 +1489,23 @@ bool detect_cross_profile_at_point(
             continue;
         }
         const StitchPoint *pts = &design->points[chain.point_offset];
-        for (size_t local_index = 0U; local_index + 1U < chain.point_count; local_index += 1U) {
+        size_t b_start = 0U;
+        size_t b_end = chain.point_count;
+        bool has_s_lock = false;
+        bool has_e_lock = false;
+        detect_chain_lock_bounds(pts, chain.point_count, chain.start_was_cut, chain.end_was_cut,
+                                 &b_start, &b_end, &has_s_lock, &has_e_lock);
+        if (b_end <= b_start + 1U) {
+            b_start = 0U;
+            b_end = chain.point_count;
+        }
+        for (size_t local_index = b_start; local_index + 1U < b_end; local_index += 1U) {
             int32_t candidate_pitch = 0;
             if (!measure_diagonal_pitch(pts[local_index], pts[local_index + 1U], &candidate_pitch)) {
+                continue;
+            }
+            if (chain_index == picked_chain &&
+                pitch_is_half_of_chain_full_pitch(picked_chain_pitch_hist, candidate_pitch)) {
                 continue;
             }
             const int32_t mid_x =
@@ -1240,13 +1591,78 @@ bool detect_cross_profile_at_point(
         return true;
     }
 
+    /* Stabilize local_pitch against +/-1 unit JEF quantization jitter using the modal pitch of best_diag_chain. */
+    const StitchChain diag_chain = design->chains[best_diag_chain];
+    size_t local_pitch_votes[MAX_CROSS_PITCH_UNITS + 1] = {};
+    int32_t lo_p = local_pitch - 2;
+    int32_t hi_p = local_pitch + 2;
+    if (lo_p < MIN_CROSS_PITCH_UNITS) {
+        lo_p = MIN_CROSS_PITCH_UNITS;
+    }
+    if (hi_p > MAX_CROSS_PITCH_UNITS) {
+        hi_p = MAX_CROSS_PITCH_UNITS;
+    }
+    if (diag_chain.point_count >= 2U) {
+        const StitchPoint *d_pts = &design->points[diag_chain.point_offset];
+        for (size_t loc = 0U; loc + 1U < diag_chain.point_count; loc += 1U) {
+            int32_t sp = 0;
+            if (measure_diagonal_pitch(d_pts[loc], d_pts[loc + 1U], &sp) && sp >= lo_p && sp <= hi_p) {
+                local_pitch_votes[sp] += 1U;
+            }
+        }
+    }
+    int32_t modal_pitch = local_pitch;
+    size_t modal_votes = 0U;
+    for (int32_t p = lo_p; p <= hi_p; p += 1) {
+        if (local_pitch_votes[p] > modal_votes) {
+            modal_votes = local_pitch_votes[p];
+            modal_pitch = p;
+        }
+    }
+    if (modal_votes >= 4U) {
+        local_pitch = modal_pitch;
+    }
+    if (fallback_grid.detected_from_design) {
+        int32_t fb_diff = local_pitch - fallback_grid.cross_pitch_units;
+        if (fb_diff < 0) {
+            fb_diff = -fb_diff;
+        }
+        if (fb_diff <= 1) {
+            local_pitch = fallback_grid.cross_pitch_units;
+        }
+    }
+
     profile.cross_pitch_units = local_pitch;
     profile.grid_origin_x = positive_modulo_int32(best_corner_min_x, local_pitch);
     profile.grid_origin_y = positive_modulo_int32(best_corner_min_y, local_pitch);
+    if (fallback_grid.detected_from_design && local_pitch == fallback_grid.cross_pitch_units) {
+        int32_t ox_diff = profile.grid_origin_x - fallback_grid.grid_origin_x;
+        if (ox_diff < 0) {
+            ox_diff = -ox_diff;
+        }
+        if (ox_diff > local_pitch / 2) {
+            ox_diff = local_pitch - ox_diff;
+        }
+        int32_t oy_diff = profile.grid_origin_y - fallback_grid.grid_origin_y;
+        if (oy_diff < 0) {
+            oy_diff = -oy_diff;
+        }
+        if (oy_diff > local_pitch / 2) {
+            oy_diff = local_pitch - oy_diff;
+        }
+        if (ox_diff <= 1) {
+            profile.grid_origin_x = fallback_grid.grid_origin_x;
+        }
+        if (oy_diff <= 1) {
+            profile.grid_origin_y = fallback_grid.grid_origin_y;
+        }
+    }
     profile.detected_from_design = true;
 
     const int32_t target_col = floor_divide_int32(best_mid_x - profile.grid_origin_x, local_pitch);
     const int32_t target_row = floor_divide_int32(best_mid_y - profile.grid_origin_y, local_pitch);
+    const int32_t target_cell_x = profile.grid_origin_x + target_col * local_pitch;
+    const int32_t target_cell_y = profile.grid_origin_y + target_row * local_pitch;
 
     uint32_t slash_count = 0U;
     uint32_t backslash_count = 0U;
@@ -1260,7 +1676,17 @@ bool detect_cross_profile_at_point(
             continue;
         }
         const StitchPoint *pts = &design->points[chain.point_offset];
-        for (size_t local_index = 0U; local_index + 1U < chain.point_count; local_index += 1U) {
+        size_t b_start = 0U;
+        size_t b_end = chain.point_count;
+        bool has_s_lock = false;
+        bool has_e_lock = false;
+        detect_chain_lock_bounds(pts, chain.point_count, chain.start_was_cut, chain.end_was_cut,
+                                 &b_start, &b_end, &has_s_lock, &has_e_lock);
+        if (b_end <= b_start + 1U) {
+            b_start = 0U;
+            b_end = chain.point_count;
+        }
+        for (size_t local_index = b_start; local_index + 1U < b_end; local_index += 1U) {
             const StitchPoint start_point = pts[local_index];
             const StitchPoint end_point = pts[local_index + 1U];
             const int32_t mid_x =
@@ -1293,7 +1719,7 @@ bool detect_cross_profile_at_point(
                     continue;
                 }
             }
-            if (is_cross_center_connector(start_point, end_point, local_pitch)) {
+            if (segment_is_cell_center_connector(start_point, end_point, target_cell_x, target_cell_y, local_pitch)) {
                 has_center_connector = true;
             }
         }
@@ -1447,8 +1873,14 @@ bool is_cross_center_connector(
     if (delta_y < 0LL) {
         delta_y = -delta_y;
     }
-    const int64_t max_axis_span = (int64_t)pitch_units * 2LL;
-    if (delta_x > max_axis_span || delta_y > max_axis_span) {
+    if (delta_x < 4LL || delta_y < 4LL) {
+        return false;
+    }
+    int64_t axis_diff = delta_x - delta_y;
+    if (axis_diff < 0LL) {
+        axis_diff = -axis_diff;
+    }
+    if (axis_diff > 2LL) {
         return false;
     }
 
@@ -1460,7 +1892,11 @@ bool is_cross_center_connector(
     if (error_y < 0LL) {
         error_y = -error_y;
     }
-    return error_x <= 6LL && error_y <= 6LL;
+    int64_t max_error = 3LL;
+    if (pitch_units >= 17) {
+        max_error = 4LL;
+    }
+    return error_x <= max_error && error_y <= max_error;
 }
 
 static bool run_is_cut_artifact(
@@ -1476,7 +1912,7 @@ static bool run_is_cut_artifact(
             pitch_units
         );
     }
-    if (run_segment_count <= 2U) {
+    if (run_segment_count <= 6U) {
         for (size_t offset = 0U; offset < run_segment_count; offset += 1U) {
             const StitchPoint first = chain_points[run_start_segment + offset];
             const StitchPoint second = chain_points[run_start_segment + offset + 1U];
@@ -5404,6 +5840,8 @@ typedef struct {
     int32_t fixed_axis;
     int32_t span_start;
     int32_t span_end;
+    size_t path_offset;
+    size_t path_count;
     bool is_vertical;
     bool visited;
 } DanishRun;
@@ -5416,7 +5854,7 @@ typedef struct {
 
 typedef struct {
     size_t run_index;
-    bool primary_orient;
+    uint8_t orient_code;
     int32_t next_endpoint;
 } DanishRunEndpoint;
 
@@ -5427,6 +5865,25 @@ typedef struct {
     size_t cell_index;
     bool occupied;
 } DanishCellHashSlot;
+
+static size_t lookup_danish_cell_slot(
+    const DanishCellHashSlot *table,
+    size_t table_mask,
+    int32_t column,
+    int32_t row
+) {
+    size_t slot = (size_t)hash_two_int32(column, row) & table_mask;
+    for (size_t probe = 0U; probe <= table_mask; probe += 1U) {
+        if (!table[slot].occupied) {
+            return SIZE_MAX;
+        }
+        if (table[slot].column == column && table[slot].row == row) {
+            return slot;
+        }
+        slot = (slot + 1U) & table_mask;
+    }
+    return SIZE_MAX;
+}
 
 static int compare_cells_horizontal(const void *first_ptr, const void *second_ptr) {
     const CrossGridCell *first = (const CrossGridCell *)first_ptr;
@@ -5475,46 +5932,163 @@ static StitchPoint grid_corner_to_world_point(
     };
 }
 
+static bool append_grid_corner_via_cell_style(
+    StitchDesign *destination,
+    CrossGridInfo profile,
+    int32_t target_gx,
+    int32_t target_gy,
+    int32_t host_col,
+    int32_t host_row
+) {
+    const StitchPoint target_pt = grid_corner_to_world_point(profile, target_gx, target_gy);
+    if (profile.cross_style == CROSS_STYLE_CENTER && destination->point_count > 0U) {
+        const StitchPoint prev_pt = destination->points[destination->point_count - 1U];
+        const int32_t pitch = profile.cross_pitch_units;
+        int64_t adx = (int64_t)target_pt.position_x - (int64_t)prev_pt.position_x;
+        if (adx < 0LL) {
+            adx = -adx;
+        }
+        int64_t ady = (int64_t)target_pt.position_y - (int64_t)prev_pt.position_y;
+        if (ady < 0LL) {
+            ady = -ady;
+        }
+        if ((adx == (int64_t)pitch && ady == 0LL) || (adx == 0LL && ady == (int64_t)pitch)) {
+            const int32_t cell_x = profile.grid_origin_x + host_col * pitch;
+            const int32_t cell_y = profile.grid_origin_y + host_row * pitch;
+            const bool prev_in_cell =
+                (prev_pt.position_x == cell_x || prev_pt.position_x == cell_x + pitch) &&
+                (prev_pt.position_y == cell_y || prev_pt.position_y == cell_y + pitch);
+            const bool target_in_cell =
+                (target_pt.position_x == cell_x || target_pt.position_x == cell_x + pitch) &&
+                (target_pt.position_y == cell_y || target_pt.position_y == cell_y + pitch);
+            if (prev_in_cell && target_in_cell) {
+                if (!design_append_point(destination, cell_x + pitch / 2, cell_y + pitch / 2)) {
+                    return false;
+                }
+            }
+        }
+    }
+    return append_point_avoiding_micro(destination, target_pt.position_x, target_pt.position_y, true);
+}
+
+static void get_cell_parity_corners(
+    CrossGridCell cell,
+    int32_t parity,
+    int32_t *ax_out,
+    int32_t *ay_out,
+    int32_t *bx_out,
+    int32_t *by_out
+) {
+    const int32_t cell_sum_parity = (int32_t)(((uint32_t)cell.column + (uint32_t)cell.row) & 1U);
+    if (cell_sum_parity == parity) {
+        *ax_out = cell.column;
+        *ay_out = cell.row;
+        *bx_out = cell.column + 1;
+        *by_out = cell.row + 1;
+        return;
+    }
+    *ax_out = cell.column;
+    *ay_out = cell.row + 1;
+    *bx_out = cell.column + 1;
+    *by_out = cell.row;
+}
+
+static bool corner_belongs_to_cell(int32_t gx, int32_t gy, CrossGridCell cell) {
+    return (gx == cell.column || gx == cell.column + 1) &&
+           (gy == cell.row || gy == cell.row + 1);
+}
+
+static void get_unshared_corner_for_parity(
+    CrossGridCell cell,
+    CrossGridCell neighbor,
+    int32_t parity,
+    int32_t *gx_out,
+    int32_t *gy_out
+) {
+    int32_t ax = 0;
+    int32_t ay = 0;
+    int32_t bx = 0;
+    int32_t by = 0;
+    get_cell_parity_corners(cell, parity, &ax, &ay, &bx, &by);
+    if (!corner_belongs_to_cell(ax, ay, neighbor)) {
+        *gx_out = ax;
+        *gy_out = ay;
+        return;
+    }
+    *gx_out = bx;
+    *gy_out = by;
+}
+
+static void get_shared_corner_for_parity(
+    CrossGridCell cell,
+    CrossGridCell neighbor,
+    int32_t parity,
+    int32_t *gx_out,
+    int32_t *gy_out
+) {
+    int32_t ax = 0;
+    int32_t ay = 0;
+    int32_t bx = 0;
+    int32_t by = 0;
+    get_cell_parity_corners(cell, parity, &ax, &ay, &bx, &by);
+    if (corner_belongs_to_cell(ax, ay, neighbor)) {
+        *gx_out = ax;
+        *gy_out = ay;
+        return;
+    }
+    *gx_out = bx;
+    *gy_out = by;
+}
+
+static int32_t compute_zigzag_start_parity(CrossGridCell first_cell, uint8_t orient_code) {
+    const int32_t base_parity = (int32_t)(((uint32_t)first_cell.column + (uint32_t)first_cell.row) & 1U);
+    if ((orient_code & 1U) == 0U) {
+        return base_parity;
+    }
+    return 1 - base_parity;
+}
+
 static void get_danish_run_endpoints(
     DanishRun run,
+    const CrossGridCell *zigzag_cells,
     CrossGridInfo profile,
-    bool primary_orient,
+    uint8_t orient_code,
     int32_t *entry_grid_x_out,
     int32_t *entry_grid_y_out,
     int32_t *exit_grid_x_out,
     int32_t *exit_grid_y_out
 ) {
-    if (profile.route_mode == CROSS_ROUTE_ZIGZAG) {
-        if (!run.is_vertical) {
-            const int32_t row = run.fixed_axis;
-            if (primary_orient) {
-                *entry_grid_x_out = run.span_start;
-                *entry_grid_y_out = row;
-                *exit_grid_x_out = run.span_start;
-                *exit_grid_y_out = row + 1;
+    if (profile.route_mode == CROSS_ROUTE_ZIGZAG && zigzag_cells != nullptr && run.path_count > 0U) {
+        const CrossGridCell *path = &zigzag_cells[run.path_offset];
+        if (run.path_count == 1U) {
+            const CrossGridCell cell = path[0];
+            if ((orient_code & 1U) == 0U) {
+                *entry_grid_x_out = cell.column;
+                *entry_grid_y_out = cell.row;
+                *exit_grid_x_out = cell.column;
+                *exit_grid_y_out = cell.row + 1;
             } else {
-                *entry_grid_x_out = run.span_start;
-                *entry_grid_y_out = row + 1;
-                *exit_grid_x_out = run.span_start;
-                *exit_grid_y_out = row;
+                *entry_grid_x_out = cell.column;
+                *entry_grid_y_out = cell.row + 1;
+                *exit_grid_x_out = cell.column;
+                *exit_grid_y_out = cell.row;
             }
             return;
         }
-        const int32_t column = run.fixed_axis;
-        if (primary_orient) {
-            *entry_grid_x_out = column;
-            *entry_grid_y_out = run.span_start;
-            *exit_grid_x_out = column + 1;
-            *exit_grid_y_out = run.span_start;
-        } else {
-            *entry_grid_x_out = column + 1;
-            *entry_grid_y_out = run.span_start;
-            *exit_grid_x_out = column;
-            *exit_grid_y_out = run.span_start;
+        const bool reverse_path = (orient_code >= 2U);
+        CrossGridCell first_cell = path[0];
+        CrossGridCell second_cell = path[1];
+        if (reverse_path) {
+            first_cell = path[run.path_count - 1U];
+            second_cell = path[run.path_count - 2U];
         }
+        const int32_t start_parity = compute_zigzag_start_parity(first_cell, orient_code);
+        get_unshared_corner_for_parity(first_cell, second_cell, start_parity, entry_grid_x_out, entry_grid_y_out);
+        get_unshared_corner_for_parity(first_cell, second_cell, 1 - start_parity, exit_grid_x_out, exit_grid_y_out);
         return;
     }
 
+    const bool primary_orient = (orient_code == 0U);
     const bool bottom_is_slash = (profile.top_diagonal == CROSS_TOP_BACKSLASH);
     if (!run.is_vertical) {
         const int32_t row = run.fixed_axis;
@@ -5619,9 +6193,8 @@ static bool emit_danish_horizontal_sweep(
             end_gy = row;
         }
 
-        const StitchPoint start_pt = grid_corner_to_world_point(profile, start_gx, start_gy);
         const StitchPoint end_pt = grid_corner_to_world_point(profile, end_gx, end_gy);
-        if (!append_point_avoiding_micro(destination, start_pt.position_x, start_pt.position_y, true) ||
+        if (!append_grid_corner_via_cell_style(destination, profile, start_gx, start_gy, column, row) ||
             !design_append_point(destination, end_pt.position_x, end_pt.position_y)) {
             return false;
         }
@@ -5679,9 +6252,8 @@ static bool emit_danish_vertical_sweep(
             end_gy = row;
         }
 
-        const StitchPoint start_pt = grid_corner_to_world_point(profile, start_gx, start_gy);
         const StitchPoint end_pt = grid_corner_to_world_point(profile, end_gx, end_gy);
-        if (!append_point_avoiding_micro(destination, start_pt.position_x, start_pt.position_y, true) ||
+        if (!append_grid_corner_via_cell_style(destination, profile, start_gx, start_gy, column, row) ||
             !design_append_point(destination, end_pt.position_x, end_pt.position_y)) {
             return false;
         }
@@ -5694,143 +6266,495 @@ static bool emit_danish_vertical_sweep(
     return true;
 }
 
-static bool emit_zigzag_horizontal_wave(
+typedef struct {
+    int32_t from_gx;
+    int32_t from_gy;
+    int32_t to_gx;
+    int32_t to_gy;
+} ZigzagDiagStep;
+
+/* Emit one even-pass (2x/4x/6x/8x) parity wave along a 4-connected path with 0 edges at all 90-degree corners. */
+static bool emit_zigzag_even_wave(
     StitchDesign *destination,
+    const CrossGridCell *ordered_cells,
+    size_t cell_count,
     CrossGridInfo profile,
-    int32_t row,
-    int32_t span_start,
-    int32_t span_end,
-    bool left_to_right,
-    bool first_cell_is_slash
+    int32_t wave_parity,
+    int32_t passes
 ) {
-    int32_t column = span_start;
-    int32_t step = 1;
-    if (!left_to_right) {
-        column = span_end;
-        step = -1;
+    bool succeeded = false;
+    ZigzagDiagStep *non_spur_steps = nullptr;
+    size_t non_spur_count = 0U;
+
+    size_t step_bytes = 0U;
+    if (ckd_mul(&step_bytes, cell_count, sizeof(ZigzagDiagStep))) {
+        goto cleanup;
+    }
+    non_spur_steps = (ZigzagDiagStep *)malloc(step_bytes);
+    if (non_spur_steps == nullptr) {
+        goto cleanup;
     }
 
-    while (true) {
-        const bool cell_is_odd_offset = (((column - span_start) % 2) != 0);
-        bool is_slash = first_cell_is_slash;
-        if (cell_is_odd_offset) {
-            is_slash = !is_slash;
-        }
+    int32_t cur_gx = 0;
+    int32_t cur_gy = 0;
+    get_unshared_corner_for_parity(ordered_cells[0], ordered_cells[1], wave_parity, &cur_gx, &cur_gy);
+    if (!append_grid_corner_via_cell_style(
+            destination,
+            profile,
+            cur_gx,
+            cur_gy,
+            ordered_cells[0].column,
+            ordered_cells[0].row
+        )) {
+        goto cleanup;
+    }
 
-        int32_t start_gx = 0;
-        int32_t start_gy = 0;
-        int32_t end_gx = 0;
-        int32_t end_gy = 0;
-        if (left_to_right) {
-            if (is_slash) {
-                start_gx = column;
-                start_gy = row + 1;
-                end_gx = column + 1;
-                end_gy = row;
-            } else {
-                start_gx = column;
-                start_gy = row;
-                end_gx = column + 1;
-                end_gy = row + 1;
+    /* Pass 0 (forward): bounce in-place on Inner-Spur 90-degree corners (even passes return cleanly to cur). */
+    for (size_t idx = 0U; idx < cell_count; idx += 1U) {
+        int32_t ax = 0;
+        int32_t ay = 0;
+        int32_t bx = 0;
+        int32_t by = 0;
+        get_cell_parity_corners(ordered_cells[idx], wave_parity, &ax, &ay, &bx, &by);
+        int32_t other_gx = bx;
+        int32_t other_gy = by;
+        if (bx == cur_gx && by == cur_gy) {
+            other_gx = ax;
+            other_gy = ay;
+        }
+        const bool is_inner_spur =
+            (idx + 1U < cell_count) &&
+            corner_belongs_to_cell(cur_gx, cur_gy, ordered_cells[idx + 1U]) &&
+            !corner_belongs_to_cell(other_gx, other_gy, ordered_cells[idx + 1U]);
+        if (is_inner_spur) {
+            const StitchPoint out_pt = grid_corner_to_world_point(profile, other_gx, other_gy);
+            const StitchPoint in_pt = grid_corner_to_world_point(profile, cur_gx, cur_gy);
+            for (int32_t bounce = 0; bounce < passes; bounce += 2) {
+                if (!design_append_point(destination, out_pt.position_x, out_pt.position_y) ||
+                    !design_append_point(destination, in_pt.position_x, in_pt.position_y)) {
+                    goto cleanup;
+                }
             }
-        } else if (is_slash) {
-            start_gx = column + 1;
-            start_gy = row;
-            end_gx = column;
-            end_gy = row + 1;
+            continue;
+        }
+        const StitchPoint next_pt = grid_corner_to_world_point(profile, other_gx, other_gy);
+        if (!design_append_point(destination, next_pt.position_x, next_pt.position_y)) {
+            goto cleanup;
+        }
+        non_spur_steps[non_spur_count] = (ZigzagDiagStep){
+            .from_gx = cur_gx,
+            .from_gy = cur_gy,
+            .to_gx = other_gx,
+            .to_gy = other_gy
+        };
+        non_spur_count += 1U;
+        cur_gx = other_gx;
+        cur_gy = other_gy;
+    }
+
+    /* Remaining passes (1 .. passes - 1): alternate backward and forward along non-spur steps with 0 edges. */
+    for (int32_t pass_idx = 1; pass_idx < passes; pass_idx += 1) {
+        if ((pass_idx % 2) != 0) {
+            for (size_t rev = non_spur_count; rev > 0U; rev -= 1U) {
+                const ZigzagDiagStep st = non_spur_steps[rev - 1U];
+                const StitchPoint pt = grid_corner_to_world_point(profile, st.from_gx, st.from_gy);
+                if (!design_append_point(destination, pt.position_x, pt.position_y)) {
+                    goto cleanup;
+                }
+            }
         } else {
-            start_gx = column + 1;
-            start_gy = row + 1;
-            end_gx = column;
-            end_gy = row;
+            for (size_t fwd = 0U; fwd < non_spur_count; fwd += 1U) {
+                const ZigzagDiagStep st = non_spur_steps[fwd];
+                const StitchPoint pt = grid_corner_to_world_point(profile, st.to_gx, st.to_gy);
+                if (!design_append_point(destination, pt.position_x, pt.position_y)) {
+                    goto cleanup;
+                }
+            }
         }
+    }
 
-        const StitchPoint start_pt = grid_corner_to_world_point(profile, start_gx, start_gy);
-        const StitchPoint end_pt = grid_corner_to_world_point(profile, end_gx, end_gy);
-        if (!append_point_avoiding_micro(destination, start_pt.position_x, start_pt.position_y, true) ||
-            !design_append_point(destination, end_pt.position_x, end_pt.position_y)) {
-            return false;
-        }
+    succeeded = true;
 
-        if ((left_to_right && column == span_end) || (!left_to_right && column == span_start)) {
-            break;
+cleanup:
+    free(non_spur_steps);
+    return succeeded;
+}
+
+/* Emit odd-pass sweeps over a contiguous slice of precomputed ZigzagDiagStep entries (forward or backward). */
+static bool emit_zigzag_diag_segment_sweeps(
+    StitchDesign *destination,
+    const ZigzagDiagStep *steps,
+    size_t seg_start,
+    size_t seg_end,
+    bool forward_order,
+    int32_t odd_passes,
+    CrossGridInfo profile
+) {
+    for (int32_t pass_idx = 0; pass_idx < odd_passes; pass_idx += 1) {
+        const bool go_forward_in_slice = ((pass_idx % 2) == 0);
+        if (forward_order) {
+            if (go_forward_in_slice) {
+                for (size_t idx = seg_start; idx <= seg_end; idx += 1U) {
+                    const StitchPoint pt = grid_corner_to_world_point(profile, steps[idx].to_gx, steps[idx].to_gy);
+                    if (!design_append_point(destination, pt.position_x, pt.position_y)) {
+                        return false;
+                    }
+                }
+            } else {
+                for (size_t rev = seg_end + 1U; rev > seg_start; rev -= 1U) {
+                    const ZigzagDiagStep st = steps[rev - 1U];
+                    const StitchPoint pt = grid_corner_to_world_point(profile, st.from_gx, st.from_gy);
+                    if (!design_append_point(destination, pt.position_x, pt.position_y)) {
+                        return false;
+                    }
+                }
+            }
+        } else {
+            /* Backward order over indices [seg_end .. seg_start] where steps[idx] goes from->to backwards. */
+            if (go_forward_in_slice) {
+                for (size_t rev = seg_end + 1U; rev > seg_start; rev -= 1U) {
+                    const ZigzagDiagStep st = steps[rev - 1U];
+                    const StitchPoint pt = grid_corner_to_world_point(profile, st.to_gx, st.to_gy);
+                    if (!design_append_point(destination, pt.position_x, pt.position_y)) {
+                        return false;
+                    }
+                }
+            } else {
+                for (size_t idx = seg_start; idx <= seg_end; idx += 1U) {
+                    const StitchPoint pt = grid_corner_to_world_point(profile, steps[idx].from_gx, steps[idx].from_gy);
+                    if (!design_append_point(destination, pt.position_x, pt.position_y)) {
+                        return false;
+                    }
+                }
+            }
         }
-        column += step;
     }
     return true;
 }
 
-static bool emit_zigzag_vertical_wave(
+/* Emit a 4-connected ZigzagPath (1..N cells, straight or with arbitrary 90-degree corners) cleanly. */
+static bool emit_zigzag_cell_path(
     StitchDesign *destination,
+    const CrossGridCell *path_cells,
+    size_t cell_count,
     CrossGridInfo profile,
-    int32_t column,
-    int32_t span_start,
-    int32_t span_end,
-    bool top_to_bottom,
-    bool first_cell_is_slash
+    uint8_t orient_code,
+    int32_t passes
 ) {
-    int32_t row = span_start;
-    int32_t step = 1;
-    if (!top_to_bottom) {
-        row = span_end;
-        step = -1;
+    if (cell_count == 0U) {
+        return true;
     }
 
-    while (true) {
-        const bool cell_is_odd_offset = (((row - span_start) % 2) != 0);
-        bool is_slash = first_cell_is_slash;
-        if (cell_is_odd_offset) {
-            is_slash = !is_slash;
+    if (cell_count == 1U) {
+        const CrossGridCell cell = path_cells[0];
+        int32_t e0x = cell.column;
+        int32_t e0y = cell.row;
+        int32_t e1x = cell.column + 1;
+        int32_t e1y = cell.row + 1;
+        int32_t adj_e1_x = cell.column + 1;
+        int32_t adj_e1_y = cell.row;
+        int32_t adj_e0_x = cell.column;
+        int32_t adj_e0_y = cell.row + 1;
+        if ((orient_code & 1U) != 0U) {
+            e0x = cell.column;
+            e0y = cell.row + 1;
+            e1x = cell.column + 1;
+            e1y = cell.row;
+            adj_e1_x = cell.column + 1;
+            adj_e1_y = cell.row + 1;
+            adj_e0_x = cell.column;
+            adj_e0_y = cell.row;
         }
+        const StitchPoint p_e0 = grid_corner_to_world_point(profile, e0x, e0y);
+        const StitchPoint p_e1 = grid_corner_to_world_point(profile, e1x, e1y);
+        const StitchPoint p_f_end = grid_corner_to_world_point(profile, adj_e0_x, adj_e0_y);
+        const StitchPoint p_f_far = grid_corner_to_world_point(profile, adj_e1_x, adj_e1_y);
 
-        int32_t start_gx = 0;
-        int32_t start_gy = 0;
-        int32_t end_gx = 0;
-        int32_t end_gy = 0;
-        if (top_to_bottom) {
-            if (is_slash) {
-                start_gx = column + 1;
-                start_gy = row;
-                end_gx = column;
-                end_gy = row + 1;
-            } else {
-                start_gx = column;
-                start_gy = row;
-                end_gx = column + 1;
-                end_gy = row + 1;
+        if (profile.cross_style == CROSS_STYLE_LAYERED) {
+            for (int32_t layer = 0; layer < passes; layer += 1) {
+                if (!append_grid_corner_via_cell_style(destination, profile, e0x, e0y, cell.column, cell.row) ||
+                    !design_append_point(destination, p_e1.position_x, p_e1.position_y) ||
+                    !append_grid_corner_via_cell_style(destination, profile, adj_e1_x, adj_e1_y, cell.column, cell.row) ||
+                    !design_append_point(destination, p_f_end.position_x, p_f_end.position_y)) {
+                    return false;
+                }
             }
-        } else if (is_slash) {
-            start_gx = column;
-            start_gy = row + 1;
-            end_gx = column + 1;
-            end_gy = row;
-        } else {
-            start_gx = column + 1;
-            start_gy = row + 1;
-            end_gx = column;
-            end_gy = row;
+            return true;
         }
-
-        const StitchPoint start_pt = grid_corner_to_world_point(profile, start_gx, start_gy);
-        const StitchPoint end_pt = grid_corner_to_world_point(profile, end_gx, end_gy);
-        if (!append_point_avoiding_micro(destination, start_pt.position_x, start_pt.position_y, true) ||
-            !design_append_point(destination, end_pt.position_x, end_pt.position_y)) {
+        if (!append_grid_corner_via_cell_style(destination, profile, e0x, e0y, cell.column, cell.row)) {
             return false;
         }
-
-        if ((top_to_bottom && row == span_end) || (!top_to_bottom && row == span_start)) {
-            break;
+        for (int32_t pass_idx = 0; pass_idx < passes; pass_idx += 1) {
+            StitchPoint dst = p_e0;
+            if ((pass_idx % 2) == 0) {
+                dst = p_e1;
+            }
+            if (!design_append_point(destination, dst.position_x, dst.position_y)) {
+                return false;
+            }
         }
-        row += step;
+        if ((passes % 2) != 0) {
+            if (!append_grid_corner_via_cell_style(destination, profile, adj_e1_x, adj_e1_y, cell.column, cell.row)) {
+                return false;
+            }
+            for (int32_t pass_idx = 0; pass_idx < passes; pass_idx += 1) {
+                StitchPoint dst = p_f_far;
+                if ((pass_idx % 2) == 0) {
+                    dst = p_f_end;
+                }
+                if (!design_append_point(destination, dst.position_x, dst.position_y)) {
+                    return false;
+                }
+            }
+        } else {
+            if (!append_grid_corner_via_cell_style(destination, profile, adj_e0_x, adj_e0_y, cell.column, cell.row)) {
+                return false;
+            }
+            for (int32_t pass_idx = 0; pass_idx < passes; pass_idx += 1) {
+                StitchPoint dst = p_f_end;
+                if ((pass_idx % 2) == 0) {
+                    dst = p_f_far;
+                }
+                if (!design_append_point(destination, dst.position_x, dst.position_y)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
-    return true;
+
+    bool succeeded = false;
+    CrossGridCell *ordered = nullptr;
+    int32_t *wave1_parity = nullptr;
+    uint8_t *flip_after = nullptr;
+    ZigzagDiagStep *w1_steps = nullptr;
+    ZigzagDiagStep *w2_steps = nullptr;
+
+    size_t cell_bytes = 0U;
+    size_t parity_bytes = 0U;
+    size_t step_bytes = 0U;
+    if (ckd_mul(&cell_bytes, cell_count, sizeof(CrossGridCell)) ||
+        ckd_mul(&parity_bytes, cell_count, sizeof(int32_t)) ||
+        ckd_mul(&step_bytes, cell_count, sizeof(ZigzagDiagStep))) {
+        goto cleanup;
+    }
+    ordered = (CrossGridCell *)malloc(cell_bytes);
+    if (ordered == nullptr) {
+        goto cleanup;
+    }
+    const bool reverse_path = (orient_code >= 2U);
+    for (size_t idx = 0U; idx < cell_count; idx += 1U) {
+        size_t src_idx = idx;
+        if (reverse_path) {
+            src_idx = cell_count - 1U - idx;
+        }
+        ordered[idx] = path_cells[src_idx];
+    }
+
+    const int32_t start_parity = compute_zigzag_start_parity(ordered[0], orient_code);
+
+    /* Fast exact Eulerian path for even passes (2x/4x/6x/8x, non-Layered): 0 edges at every 90-degree corner. */
+    if (profile.cross_style != CROSS_STYLE_LAYERED && (passes % 2) == 0) {
+        if (!emit_zigzag_even_wave(destination, ordered, cell_count, profile, start_parity, passes) ||
+            !emit_zigzag_even_wave(destination, ordered, cell_count, profile, 1 - start_parity, passes)) {
+            goto cleanup;
+        }
+        succeeded = true;
+        goto cleanup;
+    }
+
+    /* Odd passes (1x/3x/5x/7x) and Layered: Parity-Flip Corner Law (0 backtracking across 90-degree corners). */
+    wave1_parity = (int32_t *)malloc(parity_bytes);
+    flip_after = (uint8_t *)calloc(cell_count, sizeof(uint8_t));
+    w1_steps = (ZigzagDiagStep *)malloc(step_bytes);
+    w2_steps = (ZigzagDiagStep *)malloc(step_bytes);
+    if (wave1_parity == nullptr || flip_after == nullptr || w1_steps == nullptr || w2_steps == nullptr) {
+        goto cleanup;
+    }
+
+    wave1_parity[0] = start_parity;
+    int32_t cur_gx = 0;
+    int32_t cur_gy = 0;
+    get_unshared_corner_for_parity(ordered[0], ordered[1], start_parity, &cur_gx, &cur_gy);
+
+    for (size_t idx = 0U; idx < cell_count; idx += 1U) {
+        int32_t ax = 0;
+        int32_t ay = 0;
+        int32_t bx = 0;
+        int32_t by = 0;
+        get_cell_parity_corners(ordered[idx], wave1_parity[idx], &ax, &ay, &bx, &by);
+        int32_t end_gx = bx;
+        int32_t end_gy = by;
+        if (bx == cur_gx && by == cur_gy) {
+            end_gx = ax;
+            end_gy = ay;
+        }
+        w1_steps[idx] = (ZigzagDiagStep){
+            .from_gx = cur_gx,
+            .from_gy = cur_gy,
+            .to_gx = end_gx,
+            .to_gy = end_gy
+        };
+        if (idx + 1U < cell_count) {
+            bool is_corner_90 = false;
+            if (idx > 0U) {
+                const int32_t pdx = ordered[idx].column - ordered[idx - 1U].column;
+                const int32_t pdy = ordered[idx].row - ordered[idx - 1U].row;
+                const int32_t ndx = ordered[idx + 1U].column - ordered[idx].column;
+                const int32_t ndy = ordered[idx + 1U].row - ordered[idx].row;
+                if (pdx != ndx || pdy != ndy) {
+                    is_corner_90 = true;
+                }
+            }
+            if (is_corner_90) {
+                flip_after[idx] = 1U;
+                wave1_parity[idx + 1U] = 1 - wave1_parity[idx];
+                get_shared_corner_for_parity(
+                    ordered[idx],
+                    ordered[idx + 1U],
+                    wave1_parity[idx + 1U],
+                    &cur_gx,
+                    &cur_gy
+                );
+            } else {
+                wave1_parity[idx + 1U] = wave1_parity[idx];
+                cur_gx = end_gx;
+                cur_gy = end_gy;
+            }
+        }
+    }
+
+    int32_t ret_gx = 0;
+    int32_t ret_gy = 0;
+    get_unshared_corner_for_parity(
+        ordered[cell_count - 1U],
+        ordered[cell_count - 2U],
+        1 - wave1_parity[cell_count - 1U],
+        &ret_gx,
+        &ret_gy
+    );
+    for (size_t rev = cell_count; rev > 0U; rev -= 1U) {
+        const size_t idx = rev - 1U;
+        const int32_t p2 = 1 - wave1_parity[idx];
+        int32_t ax = 0;
+        int32_t ay = 0;
+        int32_t bx = 0;
+        int32_t by = 0;
+        get_cell_parity_corners(ordered[idx], p2, &ax, &ay, &bx, &by);
+        int32_t s_gx = ret_gx;
+        int32_t s_gy = ret_gy;
+        int32_t t_gx = bx;
+        int32_t t_gy = by;
+        if (idx > 0U && flip_after[idx] != 0U) {
+            get_shared_corner_for_parity(ordered[idx], ordered[idx - 1U], p2, &t_gx, &t_gy);
+            s_gx = ax;
+            s_gy = ay;
+            if (ax == t_gx && ay == t_gy) {
+                s_gx = bx;
+                s_gy = by;
+            }
+        } else if (bx == ret_gx && by == ret_gy) {
+            t_gx = ax;
+            t_gy = ay;
+        }
+        w2_steps[idx] = (ZigzagDiagStep){
+            .from_gx = s_gx,
+            .from_gy = s_gy,
+            .to_gx = t_gx,
+            .to_gy = t_gy
+        };
+        ret_gx = t_gx;
+        ret_gy = t_gy;
+    }
+
+    int32_t layer_count = 1;
+    int32_t sweep_passes = passes;
+    if (profile.cross_style == CROSS_STYLE_LAYERED) {
+        layer_count = passes;
+        sweep_passes = 1;
+    }
+
+    for (int32_t layer = 0; layer < layer_count; layer += 1) {
+        size_t seg_start = 0U;
+        while (seg_start < cell_count) {
+            size_t seg_end = seg_start;
+            while (seg_end + 1U < cell_count && flip_after[seg_end] == 0U) {
+                seg_end += 1U;
+            }
+            CrossGridCell host_start = ordered[0];
+            if (seg_start > 0U) {
+                host_start = ordered[seg_start - 1U];
+            }
+            if (!append_grid_corner_via_cell_style(
+                    destination,
+                    profile,
+                    w1_steps[seg_start].from_gx,
+                    w1_steps[seg_start].from_gy,
+                    host_start.column,
+                    host_start.row
+                ) ||
+                !emit_zigzag_diag_segment_sweeps(
+                    destination,
+                    w1_steps,
+                    seg_start,
+                    seg_end,
+                    true,
+                    sweep_passes,
+                    profile
+                )) {
+                goto cleanup;
+            }
+            seg_start = seg_end + 1U;
+        }
+
+        size_t rev_end = cell_count;
+        while (rev_end > 0U) {
+            const size_t seg_hi = rev_end - 1U;
+            size_t seg_lo = seg_hi;
+            while (seg_lo > 0U && flip_after[seg_lo - 1U] == 0U) {
+                seg_lo -= 1U;
+            }
+            const CrossGridCell host_ret = ordered[seg_hi];
+            if (!append_grid_corner_via_cell_style(
+                    destination,
+                    profile,
+                    w2_steps[seg_hi].from_gx,
+                    w2_steps[seg_hi].from_gy,
+                    host_ret.column,
+                    host_ret.row
+                ) ||
+                !emit_zigzag_diag_segment_sweeps(
+                    destination,
+                    w2_steps,
+                    seg_lo,
+                    seg_hi,
+                    false,
+                    sweep_passes,
+                    profile
+                )) {
+                goto cleanup;
+            }
+            rev_end = seg_lo;
+        }
+    }
+
+    succeeded = true;
+
+cleanup:
+    free(w2_steps);
+    free(w1_steps);
+    free(flip_after);
+    free(wave1_parity);
+    free(ordered);
+    return succeeded;
 }
 
 static bool emit_danish_run(
     StitchDesign *destination,
     DanishRun run,
+    const CrossGridCell *zigzag_cells,
     CrossGridInfo profile,
-    bool primary_orient
+    uint8_t orient_code
 ) {
     int32_t passes = profile.cross_passes;
     if (passes < MIN_CROSS_PASSES) {
@@ -5840,124 +6764,18 @@ static bool emit_danish_run(
         passes = MAX_CROSS_PASSES;
     }
 
-    if (profile.route_mode == CROSS_ROUTE_ZIGZAG) {
-        const bool wave_a_is_slash = !primary_orient;
-        const bool wave_b_is_slash = primary_orient;
-        if (!run.is_vertical) {
-            if (profile.cross_style == CROSS_STYLE_LAYERED) {
-                for (int32_t layer = 0; layer < passes; layer += 1) {
-                    if (!emit_zigzag_horizontal_wave(
-                            destination,
-                            profile,
-                            run.fixed_axis,
-                            run.span_start,
-                            run.span_end,
-                            true,
-                            wave_a_is_slash
-                        ) ||
-                        !emit_zigzag_horizontal_wave(
-                            destination,
-                            profile,
-                            run.fixed_axis,
-                            run.span_start,
-                            run.span_end,
-                            false,
-                            wave_b_is_slash
-                        )) {
-                        return false;
-                    }
-                }
-                return true;
-            }
-            bool direction_ltr = true;
-            for (int32_t pass_index = 0; pass_index < passes; pass_index += 1) {
-                if (!emit_zigzag_horizontal_wave(
-                        destination,
-                        profile,
-                        run.fixed_axis,
-                        run.span_start,
-                        run.span_end,
-                        direction_ltr,
-                        wave_a_is_slash
-                    )) {
-                    return false;
-                }
-                direction_ltr = !direction_ltr;
-            }
-            for (int32_t pass_index = 0; pass_index < passes; pass_index += 1) {
-                if (!emit_zigzag_horizontal_wave(
-                        destination,
-                        profile,
-                        run.fixed_axis,
-                        run.span_start,
-                        run.span_end,
-                        direction_ltr,
-                        wave_b_is_slash
-                    )) {
-                    return false;
-                }
-                direction_ltr = !direction_ltr;
-            }
-            return true;
-        }
-
-        if (profile.cross_style == CROSS_STYLE_LAYERED) {
-            for (int32_t layer = 0; layer < passes; layer += 1) {
-                if (!emit_zigzag_vertical_wave(
-                        destination,
-                        profile,
-                        run.fixed_axis,
-                        run.span_start,
-                        run.span_end,
-                        true,
-                        wave_a_is_slash
-                    ) ||
-                    !emit_zigzag_vertical_wave(
-                        destination,
-                        profile,
-                        run.fixed_axis,
-                        run.span_start,
-                        run.span_end,
-                        false,
-                        wave_b_is_slash
-                    )) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        bool direction_ttb = true;
-        for (int32_t pass_index = 0; pass_index < passes; pass_index += 1) {
-            if (!emit_zigzag_vertical_wave(
-                    destination,
-                    profile,
-                    run.fixed_axis,
-                    run.span_start,
-                    run.span_end,
-                    direction_ttb,
-                    wave_a_is_slash
-                )) {
-                return false;
-            }
-            direction_ttb = !direction_ttb;
-        }
-        for (int32_t pass_index = 0; pass_index < passes; pass_index += 1) {
-            if (!emit_zigzag_vertical_wave(
-                    destination,
-                    profile,
-                    run.fixed_axis,
-                    run.span_start,
-                    run.span_end,
-                    direction_ttb,
-                    wave_b_is_slash
-                )) {
-                return false;
-            }
-            direction_ttb = !direction_ttb;
-        }
-        return true;
+    if (profile.route_mode == CROSS_ROUTE_ZIGZAG && zigzag_cells != nullptr && run.path_count > 0U) {
+        return emit_zigzag_cell_path(
+            destination,
+            &zigzag_cells[run.path_offset],
+            run.path_count,
+            profile,
+            orient_code,
+            passes
+        );
     }
 
+    const bool primary_orient = (orient_code == 0U);
     const bool bottom_is_slash = (profile.top_diagonal == CROSS_TOP_BACKSLASH);
     const bool top_is_slash = !bottom_is_slash;
 
@@ -6151,7 +6969,403 @@ static int32_t insert_danish_vertex(
     return -1;
 }
 
-/* Route one 8-connected component of same-color crosses with Danish row/col sweeps + orthogonal BFS transitions. */
+static bool find_host_cell_for_grid_edge(
+    const DanishCellHashSlot *cell_table,
+    size_t table_mask,
+    int32_t gx0,
+    int32_t gy0,
+    int32_t gx1,
+    int32_t gy1,
+    int32_t *col_out,
+    int32_t *row_out
+) {
+    if (cell_table == nullptr) {
+        return false;
+    }
+    if (gy0 == gy1) {
+        int32_t col = gx0;
+        if (gx1 < col) {
+            col = gx1;
+        }
+        if (lookup_danish_cell_slot(cell_table, table_mask, col, gy0) != SIZE_MAX) {
+            *col_out = col;
+            *row_out = gy0;
+            return true;
+        }
+        if (lookup_danish_cell_slot(cell_table, table_mask, col, gy0 - 1) != SIZE_MAX) {
+            *col_out = col;
+            *row_out = gy0 - 1;
+            return true;
+        }
+        return false;
+    }
+    if (gx0 == gx1) {
+        int32_t row = gy0;
+        if (gy1 < row) {
+            row = gy1;
+        }
+        if (lookup_danish_cell_slot(cell_table, table_mask, gx0, row) != SIZE_MAX) {
+            *col_out = gx0;
+            *row_out = row;
+            return true;
+        }
+        if (lookup_danish_cell_slot(cell_table, table_mask, gx0 - 1, row) != SIZE_MAX) {
+            *col_out = gx0 - 1;
+            *row_out = row;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool cell_belongs_to_filled_2x2(
+    const DanishCellHashSlot *cell_table,
+    size_t table_mask,
+    int32_t col,
+    int32_t row
+) {
+    static const int32_t base_dx[4] = {-1, 0, -1, 0};
+    static const int32_t base_dy[4] = {-1, -1, 0, 0};
+    for (size_t q = 0U; q < 4U; q += 1U) {
+        const int32_t bx = col + base_dx[q];
+        const int32_t by = row + base_dy[q];
+        if (lookup_danish_cell_slot(cell_table, table_mask, bx, by) != SIZE_MAX &&
+            lookup_danish_cell_slot(cell_table, table_mask, bx + 1, by) != SIZE_MAX &&
+            lookup_danish_cell_slot(cell_table, table_mask, bx, by + 1) != SIZE_MAX &&
+            lookup_danish_cell_slot(cell_table, table_mask, bx + 1, by + 1) != SIZE_MAX) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static size_t count_unvisited_corridor_deg4(
+    const DanishCellHashSlot *cell_table,
+    size_t table_mask,
+    const uint8_t *visited,
+    const uint8_t *in_2x2,
+    int32_t col,
+    int32_t row
+) {
+    static const int32_t dx4[4] = {1, -1, 0, 0};
+    static const int32_t dy4[4] = {0, 0, 1, -1};
+    size_t deg = 0U;
+    for (size_t d = 0U; d < 4U; d += 1U) {
+        const size_t slot = lookup_danish_cell_slot(cell_table, table_mask, col + dx4[d], row + dy4[d]);
+        if (slot != SIZE_MAX) {
+            const size_t idx = cell_table[slot].cell_index;
+            if (visited[idx] == 0U && in_2x2[idx] == 0U) {
+                deg += 1U;
+            }
+        }
+    }
+    return deg;
+}
+
+/* Partition component into clean parallel rows for 2x2+ dense blocks + continuous 2D 90-deg paths for 1-cell lines. */
+static bool extract_zigzag_paths_for_component(
+    const CrossGridCell *sorted_h,
+    const CrossGridCell *sorted_v,
+    size_t cell_count,
+    bool prefer_vertical,
+    const DanishCellHashSlot *cell_table,
+    size_t table_mask,
+    CrossGridCell **zigzag_cells_out,
+    DanishRun **runs_out,
+    size_t *run_count_out
+) {
+    bool succeeded = false;
+    uint8_t *in_2x2 = nullptr;
+    uint8_t *visited = nullptr;
+    CrossGridCell *dense_h = nullptr;
+    CrossGridCell *dense_v = nullptr;
+    CrossGridCell *packed_cells = nullptr;
+    DanishRun *runs = nullptr;
+
+    size_t cell_bytes = 0U;
+    size_t run_bytes = 0U;
+    if (ckd_mul(&cell_bytes, cell_count, sizeof(CrossGridCell)) ||
+        ckd_mul(&run_bytes, cell_count, sizeof(DanishRun))) {
+        goto cleanup;
+    }
+
+    in_2x2 = (uint8_t *)calloc(cell_count, sizeof(uint8_t));
+    visited = (uint8_t *)calloc(cell_count, sizeof(uint8_t));
+    dense_h = (CrossGridCell *)malloc(cell_bytes);
+    dense_v = (CrossGridCell *)malloc(cell_bytes);
+    packed_cells = (CrossGridCell *)malloc(cell_bytes);
+    runs = (DanishRun *)calloc(cell_count, sizeof(DanishRun));
+    if (in_2x2 == nullptr || visited == nullptr || dense_h == nullptr ||
+        dense_v == nullptr || packed_cells == nullptr || runs == nullptr) {
+        goto cleanup;
+    }
+
+    size_t dense_count = 0U;
+    for (size_t idx = 0U; idx < cell_count; idx += 1U) {
+        if (cell_belongs_to_filled_2x2(cell_table, table_mask, sorted_h[idx].column, sorted_h[idx].row)) {
+            in_2x2[idx] = 1U;
+            dense_h[dense_count] = sorted_h[idx];
+            dense_count += 1U;
+        }
+    }
+
+    size_t packed_count = 0U;
+    size_t run_count = 0U;
+
+    /* Phase 1: Slice 2x2+ dense interior cells into clean parallel horizontal/vertical zigzag runs. */
+    if (dense_count > 0U) {
+        size_t dv_count = 0U;
+        for (size_t idx = 0U; idx < cell_count; idx += 1U) {
+            const size_t slot =
+                lookup_danish_cell_slot(cell_table, table_mask, sorted_v[idx].column, sorted_v[idx].row);
+            if (slot != SIZE_MAX && in_2x2[cell_table[slot].cell_index] != 0U) {
+                dense_v[dv_count] = sorted_v[idx];
+                dv_count += 1U;
+            }
+        }
+        size_t dh_runs = 0U;
+        size_t s = 0U;
+        while (s < dense_count) {
+            const int32_t r = dense_h[s].row;
+            int32_t ec = dense_h[s].column;
+            s += 1U;
+            while (s < dense_count && dense_h[s].row == r && dense_h[s].column == ec + 1) {
+                ec = dense_h[s].column;
+                s += 1U;
+            }
+            dh_runs += 1U;
+        }
+        size_t dv_runs = 0U;
+        s = 0U;
+        while (s < dv_count) {
+            const int32_t c = dense_v[s].column;
+            int32_t er = dense_v[s].row;
+            s += 1U;
+            while (s < dv_count && dense_v[s].column == c && dense_v[s].row == er + 1) {
+                er = dense_v[s].row;
+                s += 1U;
+            }
+            dv_runs += 1U;
+        }
+        const bool dense_vertical = (dv_runs < dh_runs);
+        s = 0U;
+        if (!dense_vertical) {
+            while (s < dense_count) {
+                const size_t offset = packed_count;
+                const int32_t r = dense_h[s].row;
+                const int32_t sc = dense_h[s].column;
+                int32_t ec = sc;
+                packed_cells[packed_count] = dense_h[s];
+                packed_count += 1U;
+                const size_t first_slot = lookup_danish_cell_slot(cell_table, table_mask, sc, r);
+                if (first_slot != SIZE_MAX) {
+                    visited[cell_table[first_slot].cell_index] = 1U;
+                }
+                s += 1U;
+                while (s < dense_count && dense_h[s].row == r && dense_h[s].column == ec + 1) {
+                    ec = dense_h[s].column;
+                    packed_cells[packed_count] = dense_h[s];
+                    packed_count += 1U;
+                    const size_t sl = lookup_danish_cell_slot(cell_table, table_mask, ec, r);
+                    if (sl != SIZE_MAX) {
+                        visited[cell_table[sl].cell_index] = 1U;
+                    }
+                    s += 1U;
+                }
+                runs[run_count] = (DanishRun){
+                    .fixed_axis = r,
+                    .span_start = sc,
+                    .span_end = ec,
+                    .path_offset = offset,
+                    .path_count = packed_count - offset,
+                    .is_vertical = false,
+                    .visited = false
+                };
+                run_count += 1U;
+            }
+        } else {
+            while (s < dv_count) {
+                const size_t offset = packed_count;
+                const int32_t c = dense_v[s].column;
+                const int32_t sr = dense_v[s].row;
+                int32_t er = sr;
+                packed_cells[packed_count] = dense_v[s];
+                packed_count += 1U;
+                const size_t first_slot = lookup_danish_cell_slot(cell_table, table_mask, c, sr);
+                if (first_slot != SIZE_MAX) {
+                    visited[cell_table[first_slot].cell_index] = 1U;
+                }
+                s += 1U;
+                while (s < dv_count && dense_v[s].column == c && dense_v[s].row == er + 1) {
+                    er = dense_v[s].row;
+                    packed_cells[packed_count] = dense_v[s];
+                    packed_count += 1U;
+                    const size_t sl = lookup_danish_cell_slot(cell_table, table_mask, c, er);
+                    if (sl != SIZE_MAX) {
+                        visited[cell_table[sl].cell_index] = 1U;
+                    }
+                    s += 1U;
+                }
+                runs[run_count] = (DanishRun){
+                    .fixed_axis = c,
+                    .span_start = sr,
+                    .span_end = er,
+                    .path_offset = offset,
+                    .path_count = packed_count - offset,
+                    .is_vertical = true,
+                    .visited = false
+                };
+                run_count += 1U;
+            }
+        }
+    }
+
+    /* Phase 2: Trace 1-cell-wide lines, 90-degree corners, hollow frames, and fine staircases continuously. */
+    static const int32_t h_pref_dx[4] = {1, -1, 0, 0};
+    static const int32_t h_pref_dy[4] = {0, 0, 1, -1};
+    static const int32_t v_pref_dx[4] = {0, 0, 1, -1};
+    static const int32_t v_pref_dy[4] = {1, -1, 0, 0};
+    const int32_t *pref_dx = h_pref_dx;
+    const int32_t *pref_dy = h_pref_dy;
+    if (prefer_vertical) {
+        pref_dx = v_pref_dx;
+        pref_dy = v_pref_dy;
+    }
+
+    while (packed_count < cell_count) {
+        size_t seed_idx = SIZE_MAX;
+        size_t seed_deg = 99U;
+        for (size_t idx = 0U; idx < cell_count; idx += 1U) {
+            if (visited[idx] != 0U || in_2x2[idx] != 0U) {
+                continue;
+            }
+            const size_t deg = count_unvisited_corridor_deg4(
+                cell_table,
+                table_mask,
+                visited,
+                in_2x2,
+                sorted_h[idx].column,
+                sorted_h[idx].row
+            );
+            if (deg < seed_deg) {
+                seed_deg = deg;
+                seed_idx = idx;
+                if (deg == 0U) {
+                    break;
+                }
+            }
+        }
+        if (seed_idx == SIZE_MAX) {
+            break;
+        }
+
+        const size_t path_offset = packed_count;
+        size_t cur_idx = seed_idx;
+        bool has_dir = false;
+        int32_t dir_x = 0;
+        int32_t dir_y = 0;
+
+        while (true) {
+            visited[cur_idx] = 1U;
+            const CrossGridCell cur_cell = sorted_h[cur_idx];
+            packed_cells[packed_count] = cur_cell;
+            packed_count += 1U;
+
+            size_t next_idx = SIZE_MAX;
+            int32_t next_dx = 0;
+            int32_t next_dy = 0;
+
+            /* Prefer going straight to keep T-junction bars continuous. */
+            if (has_dir) {
+                const size_t straight_slot = lookup_danish_cell_slot(
+                    cell_table,
+                    table_mask,
+                    cur_cell.column + dir_x,
+                    cur_cell.row + dir_y
+                );
+                if (straight_slot != SIZE_MAX) {
+                    const size_t cand = cell_table[straight_slot].cell_index;
+                    if (visited[cand] == 0U && in_2x2[cand] == 0U) {
+                        next_idx = cand;
+                        next_dx = dir_x;
+                        next_dy = dir_y;
+                    }
+                }
+            }
+
+            /* At a 90-degree corner or start of corridor, pick the cleanest unvisited corridor neighbor. */
+            if (next_idx == SIZE_MAX) {
+                size_t best_nbr_deg = 99U;
+                for (size_t d = 0U; d < 4U; d += 1U) {
+                    const size_t slot = lookup_danish_cell_slot(
+                        cell_table,
+                        table_mask,
+                        cur_cell.column + pref_dx[d],
+                        cur_cell.row + pref_dy[d]
+                    );
+                    if (slot == SIZE_MAX) {
+                        continue;
+                    }
+                    const size_t cand = cell_table[slot].cell_index;
+                    if (visited[cand] != 0U || in_2x2[cand] != 0U) {
+                        continue;
+                    }
+                    const size_t nbr_deg = count_unvisited_corridor_deg4(
+                        cell_table,
+                        table_mask,
+                        visited,
+                        in_2x2,
+                        sorted_h[cand].column,
+                        sorted_h[cand].row
+                    );
+                    if (next_idx == SIZE_MAX || nbr_deg < best_nbr_deg) {
+                        best_nbr_deg = nbr_deg;
+                        next_idx = cand;
+                        next_dx = pref_dx[d];
+                        next_dy = pref_dy[d];
+                    }
+                }
+            }
+
+            if (next_idx == SIZE_MAX) {
+                break;
+            }
+            cur_idx = next_idx;
+            dir_x = next_dx;
+            dir_y = next_dy;
+            has_dir = true;
+        }
+
+        runs[run_count] = (DanishRun){
+            .fixed_axis = packed_cells[path_offset].row,
+            .span_start = packed_cells[path_offset].column,
+            .span_end = packed_cells[packed_count - 1U].column,
+            .path_offset = path_offset,
+            .path_count = packed_count - path_offset,
+            .is_vertical = false,
+            .visited = false
+        };
+        run_count += 1U;
+    }
+
+    *zigzag_cells_out = packed_cells;
+    *runs_out = runs;
+    *run_count_out = run_count;
+    packed_cells = nullptr;
+    runs = nullptr;
+    succeeded = true;
+
+cleanup:
+    free(runs);
+    free(packed_cells);
+    free(dense_v);
+    free(dense_h);
+    free(visited);
+    free(in_2x2);
+    return succeeded;
+}
+
+/* Route one 8-connected component of same-color crosses with Danish sweeps or 2D Zigzag paths + grid BFS. */
 static bool build_danish_chain_for_component(
     const CrossGridCell *component_cells,
     size_t component_cell_count,
@@ -6161,6 +7375,8 @@ static bool build_danish_chain_for_component(
     bool succeeded = false;
     CrossGridCell *sorted_h = nullptr;
     CrossGridCell *sorted_v = nullptr;
+    CrossGridCell *zigzag_cells = nullptr;
+    DanishCellHashSlot *comp_cell_table = nullptr;
     DanishRun *runs = nullptr;
     DanishGridVertex *vertices = nullptr;
     int32_t *vertex_hash_slots = nullptr;
@@ -6189,6 +7405,33 @@ static bool build_danish_chain_for_component(
     memcpy(sorted_v, component_cells, cell_bytes);
     qsort(sorted_h, component_cell_count, sizeof(CrossGridCell), compare_cells_horizontal);
     qsort(sorted_v, component_cell_count, sizeof(CrossGridCell), compare_cells_vertical);
+
+    size_t comp_table_target = 0U;
+    if (ckd_mul(&comp_table_target, component_cell_count, (size_t)2U)) {
+        goto cleanup;
+    }
+    const size_t comp_table_cap = compute_power_of_two_buckets(comp_table_target, 2097152U);
+    const size_t comp_table_mask = comp_table_cap - 1U;
+    comp_cell_table = (DanishCellHashSlot *)calloc(comp_table_cap, sizeof(DanishCellHashSlot));
+    if (comp_cell_table == nullptr) {
+        goto cleanup;
+    }
+    for (size_t idx = 0U; idx < component_cell_count; idx += 1U) {
+        size_t slot = (size_t)hash_two_int32(sorted_h[idx].column, sorted_h[idx].row) & comp_table_mask;
+        for (size_t probe = 0U; probe <= comp_table_mask; probe += 1U) {
+            if (!comp_cell_table[slot].occupied) {
+                comp_cell_table[slot] = (DanishCellHashSlot){
+                    .column = sorted_h[idx].column,
+                    .row = sorted_h[idx].row,
+                    .component_id = 0,
+                    .cell_index = idx,
+                    .occupied = true
+                };
+                break;
+            }
+            slot = (slot + 1U) & comp_table_mask;
+        }
+    }
 
     size_t horizontal_run_count = 0U;
     size_t scan_index = 0U;
@@ -6221,75 +7464,93 @@ static bool build_danish_chain_for_component(
     }
 
     const bool use_vertical_runs = (vertical_run_count < horizontal_run_count);
-    size_t run_count = horizontal_run_count;
-    if (use_vertical_runs) {
-        run_count = vertical_run_count;
-    }
+    size_t run_count = 0U;
 
-    size_t run_bytes = 0U;
-    if (ckd_mul(&run_bytes, run_count, sizeof(DanishRun))) {
-        goto cleanup;
-    }
-    runs = (DanishRun *)calloc(run_count, sizeof(DanishRun));
-    if (runs == nullptr) {
-        goto cleanup;
-    }
-
-    size_t write_run = 0U;
-    scan_index = 0U;
-    if (!use_vertical_runs) {
-        while (scan_index < component_cell_count && write_run < run_count) {
-            const int32_t row = sorted_h[scan_index].row;
-            const int32_t start_col = sorted_h[scan_index].column;
-            int32_t end_col = start_col;
-            scan_index += 1U;
-            while (scan_index < component_cell_count &&
-                   sorted_h[scan_index].row == row &&
-                   sorted_h[scan_index].column == end_col + 1) {
-                end_col = sorted_h[scan_index].column;
-                scan_index += 1U;
-            }
-            runs[write_run] = (DanishRun){
-                .fixed_axis = row,
-                .span_start = start_col,
-                .span_end = end_col,
-                .is_vertical = false,
-                .visited = false
-            };
-            write_run += 1U;
+    if (profile.route_mode == CROSS_ROUTE_ZIGZAG) {
+        if (!extract_zigzag_paths_for_component(
+                sorted_h,
+                sorted_v,
+                component_cell_count,
+                use_vertical_runs,
+                comp_cell_table,
+                comp_table_mask,
+                &zigzag_cells,
+                &runs,
+                &run_count
+            ) ||
+            run_count == 0U) {
+            goto cleanup;
         }
     } else {
-        while (scan_index < component_cell_count && write_run < run_count) {
-            const int32_t col = sorted_v[scan_index].column;
-            const int32_t start_row = sorted_v[scan_index].row;
-            int32_t end_row = start_row;
-            scan_index += 1U;
-            while (scan_index < component_cell_count &&
-                   sorted_v[scan_index].column == col &&
-                   sorted_v[scan_index].row == end_row + 1) {
-                end_row = sorted_v[scan_index].row;
+        run_count = horizontal_run_count;
+        if (use_vertical_runs) {
+            run_count = vertical_run_count;
+        }
+        size_t run_bytes = 0U;
+        if (ckd_mul(&run_bytes, run_count, sizeof(DanishRun))) {
+            goto cleanup;
+        }
+        runs = (DanishRun *)calloc(run_count, sizeof(DanishRun));
+        if (runs == nullptr) {
+            goto cleanup;
+        }
+
+        size_t write_run = 0U;
+        scan_index = 0U;
+        if (!use_vertical_runs) {
+            while (scan_index < component_cell_count && write_run < run_count) {
+                const int32_t row = sorted_h[scan_index].row;
+                const int32_t start_col = sorted_h[scan_index].column;
+                int32_t end_col = start_col;
                 scan_index += 1U;
+                while (scan_index < component_cell_count &&
+                       sorted_h[scan_index].row == row &&
+                       sorted_h[scan_index].column == end_col + 1) {
+                    end_col = sorted_h[scan_index].column;
+                    scan_index += 1U;
+                }
+                runs[write_run] = (DanishRun){
+                    .fixed_axis = row,
+                    .span_start = start_col,
+                    .span_end = end_col,
+                    .is_vertical = false,
+                    .visited = false
+                };
+                write_run += 1U;
             }
-            runs[write_run] = (DanishRun){
-                .fixed_axis = col,
-                .span_start = start_row,
-                .span_end = end_row,
-                .is_vertical = true,
-                .visited = false
-            };
-            write_run += 1U;
+        } else {
+            while (scan_index < component_cell_count && write_run < run_count) {
+                const int32_t col = sorted_v[scan_index].column;
+                const int32_t start_row = sorted_v[scan_index].row;
+                int32_t end_row = start_row;
+                scan_index += 1U;
+                while (scan_index < component_cell_count &&
+                       sorted_v[scan_index].column == col &&
+                       sorted_v[scan_index].row == end_row + 1) {
+                    end_row = sorted_v[scan_index].row;
+                    scan_index += 1U;
+                }
+                runs[write_run] = (DanishRun){
+                    .fixed_axis = col,
+                    .span_start = start_row,
+                    .span_end = end_row,
+                    .is_vertical = true,
+                    .visited = false
+                };
+                write_run += 1U;
+            }
         }
     }
 
     if (run_count == 1U) {
-        if (!emit_danish_run(chain_points_out, runs[0], profile, true)) {
+        if (!emit_danish_run(chain_points_out, runs[0], zigzag_cells, profile, 0U)) {
             goto cleanup;
         }
         succeeded = true;
         goto cleanup;
     }
 
-    /* Build compact orthogonal grid-corner graph G(component) for shortest edge-only transitions. */
+    /* Build compact orthogonal grid-corner graph G(component) for shortest transitions. */
     size_t max_vertices = 0U;
     size_t hash_target = 0U;
     if (ckd_mul(&max_vertices, component_cell_count, (size_t)4U) ||
@@ -6299,13 +7560,17 @@ static bool build_danish_chain_for_component(
     const size_t hash_capacity = compute_power_of_two_buckets(hash_target, 4194304U);
     const size_t hash_mask = hash_capacity - 1U;
 
+    size_t max_orients_per_run = 2U;
+    if (profile.route_mode == CROSS_ROUTE_ZIGZAG) {
+        max_orients_per_run = 4U;
+    }
     size_t endpoint_capacity = 0U;
     size_t vertex_bytes = 0U;
     size_t hash_bytes = 0U;
     size_t int_vertex_bytes = 0U;
     size_t stamp_bytes = 0U;
     size_t endpoint_bytes = 0U;
-    if (ckd_mul(&endpoint_capacity, run_count, (size_t)2U) ||
+    if (ckd_mul(&endpoint_capacity, run_count, max_orients_per_run) ||
         ckd_mul(&vertex_bytes, max_vertices, sizeof(DanishGridVertex)) ||
         ckd_mul(&hash_bytes, hash_capacity, sizeof(int32_t)) ||
         ckd_mul(&int_vertex_bytes, max_vertices, sizeof(int32_t)) ||
@@ -6348,20 +7613,25 @@ static bool build_danish_chain_for_component(
         vertex_run_head[vertex_index] = -1;
     }
 
-    /* Insert endpoints in reverse run order so lower run index wins distance-0 ties. */
+    /* Insert endpoints in reverse run/orient order so lower run & orient 0 win distance-0 ties. */
     size_t endpoint_count = 0U;
     for (size_t reverse_step = run_count; reverse_step > 0U; reverse_step -= 1U) {
         const size_t run_index = reverse_step - 1U;
-        for (int32_t orient_slot = 0; orient_slot < 2; orient_slot += 1) {
-            const bool primary_orient = (orient_slot == 1);
+        uint8_t run_orients = 2U;
+        if (profile.route_mode == CROSS_ROUTE_ZIGZAG && runs[run_index].path_count >= 2U) {
+            run_orients = 4U;
+        }
+        for (uint8_t rev_o = run_orients; rev_o > 0U; rev_o -= 1U) {
+            const uint8_t orient_code = (uint8_t)(rev_o - 1U);
             int32_t entry_gx = 0;
             int32_t entry_gy = 0;
             int32_t exit_gx = 0;
             int32_t exit_gy = 0;
             get_danish_run_endpoints(
                 runs[run_index],
+                zigzag_cells,
                 profile,
-                primary_orient,
+                orient_code,
                 &entry_gx,
                 &entry_gy,
                 &exit_gx,
@@ -6374,7 +7644,7 @@ static bool build_danish_chain_for_component(
             }
             endpoints[endpoint_count] = (DanishRunEndpoint){
                 .run_index = run_index,
-                .primary_orient = primary_orient,
+                .orient_code = orient_code,
                 .next_endpoint = vertex_run_head[vertex_index]
             };
             vertex_run_head[vertex_index] = (int32_t)endpoint_count;
@@ -6382,21 +7652,62 @@ static bool build_danish_chain_for_component(
         }
     }
 
-    /* Emit Run 0 in primary orientation (top->bottom for horizontal, left->right for vertical). */
+    /* Choose Run 0 orientation (prefer 0, or first orientation with a distance-0 handoff to another run in Zigzag). */
+    uint8_t first_orient = 0U;
+    if (profile.route_mode == CROSS_ROUTE_ZIGZAG) {
+        uint8_t run0_orients = 2U;
+        if (runs[0].path_count >= 2U) {
+            run0_orients = 4U;
+        }
+        for (uint8_t cand_o = 0U; cand_o < run0_orients; cand_o += 1U) {
+            int32_t c_en_x = 0;
+            int32_t c_en_y = 0;
+            int32_t c_ex_x = 0;
+            int32_t c_ex_y = 0;
+            get_danish_run_endpoints(
+                runs[0],
+                zigzag_cells,
+                profile,
+                cand_o,
+                &c_en_x,
+                &c_en_y,
+                &c_ex_x,
+                &c_ex_y
+            );
+            const int32_t ex_v = lookup_danish_vertex(vertices, vertex_hash_slots, hash_mask, c_ex_x, c_ex_y);
+            bool hits_other = false;
+            if (ex_v >= 0) {
+                int32_t ep_i = vertex_run_head[ex_v];
+                while (ep_i >= 0) {
+                    if (endpoints[ep_i].run_index != 0U) {
+                        hits_other = true;
+                        break;
+                    }
+                    ep_i = endpoints[ep_i].next_endpoint;
+                }
+            }
+            if (hits_other) {
+                first_orient = cand_o;
+                break;
+            }
+        }
+    }
+
     int32_t first_entry_gx = 0;
     int32_t first_entry_gy = 0;
     int32_t current_exit_gx = 0;
     int32_t current_exit_gy = 0;
     get_danish_run_endpoints(
         runs[0],
+        zigzag_cells,
         profile,
-        true,
+        first_orient,
         &first_entry_gx,
         &first_entry_gy,
         &current_exit_gx,
         &current_exit_gy
     );
-    if (!emit_danish_run(chain_points_out, runs[0], profile, true)) {
+    if (!emit_danish_run(chain_points_out, runs[0], zigzag_cells, profile, first_orient)) {
         goto cleanup;
     }
     runs[0].visited = true;
@@ -6428,7 +7739,7 @@ static bool build_danish_chain_for_component(
         bool found_next = false;
         int32_t target_vertex = -1;
         size_t chosen_run = 0U;
-        bool chosen_orient = true;
+        uint8_t chosen_orient = 0U;
 
         while (queue_head < queue_tail) {
             const int32_t vertex_index = bfs_queue[queue_head];
@@ -6441,7 +7752,7 @@ static bool build_danish_chain_for_component(
                     found_next = true;
                     target_vertex = vertex_index;
                     chosen_run = endpoint.run_index;
-                    chosen_orient = endpoint.primary_orient;
+                    chosen_orient = endpoint.orient_code;
                     break;
                 }
                 endpoint_index = endpoint.next_endpoint;
@@ -6475,7 +7786,7 @@ static bool build_danish_chain_for_component(
             goto cleanup;
         }
 
-        /* Emit shortest orthogonal grid-edge path from current_vertex to target_vertex. */
+        /* Emit shortest transition from current_vertex to target_vertex (hidden Center-V in Center style). */
         if (target_vertex != current_vertex) {
             size_t path_len = 0U;
             int32_t trace_vertex = target_vertex;
@@ -6484,22 +7795,51 @@ static bool build_danish_chain_for_component(
                 path_len += 1U;
                 trace_vertex = bfs_parent[trace_vertex];
             }
+            int32_t prev_gx = vertices[current_vertex].grid_x;
+            int32_t prev_gy = vertices[current_vertex].grid_y;
             for (size_t reverse_idx = path_len; reverse_idx > 0U; reverse_idx -= 1U) {
                 const DanishGridVertex step_vertex = vertices[path_vertices[reverse_idx - 1U]];
-                const StitchPoint step_pt =
-                    grid_corner_to_world_point(profile, step_vertex.grid_x, step_vertex.grid_y);
-                if (!append_point_avoiding_micro(
-                        chain_points_out,
-                        step_pt.position_x,
-                        step_pt.position_y,
-                        true
+                int32_t host_col = 0;
+                int32_t host_row = 0;
+                if (profile.cross_style == CROSS_STYLE_CENTER &&
+                    find_host_cell_for_grid_edge(
+                        comp_cell_table,
+                        comp_table_mask,
+                        prev_gx,
+                        prev_gy,
+                        step_vertex.grid_x,
+                        step_vertex.grid_y,
+                        &host_col,
+                        &host_row
                     )) {
-                    goto cleanup;
+                    if (!append_grid_corner_via_cell_style(
+                            chain_points_out,
+                            profile,
+                            step_vertex.grid_x,
+                            step_vertex.grid_y,
+                            host_col,
+                            host_row
+                        )) {
+                        goto cleanup;
+                    }
+                } else {
+                    const StitchPoint step_pt =
+                        grid_corner_to_world_point(profile, step_vertex.grid_x, step_vertex.grid_y);
+                    if (!append_point_avoiding_micro(
+                            chain_points_out,
+                            step_pt.position_x,
+                            step_pt.position_y,
+                            true
+                        )) {
+                        goto cleanup;
+                    }
                 }
+                prev_gx = step_vertex.grid_x;
+                prev_gy = step_vertex.grid_y;
             }
         }
 
-        if (!emit_danish_run(chain_points_out, runs[chosen_run], profile, chosen_orient)) {
+        if (!emit_danish_run(chain_points_out, runs[chosen_run], zigzag_cells, profile, chosen_orient)) {
             goto cleanup;
         }
         runs[chosen_run].visited = true;
@@ -6510,6 +7850,7 @@ static bool build_danish_chain_for_component(
         int32_t next_exit_gy = 0;
         get_danish_run_endpoints(
             runs[chosen_run],
+            zigzag_cells,
             profile,
             chosen_orient,
             &ignored_entry_gx,
@@ -6536,28 +7877,11 @@ cleanup:
     free(vertex_hash_slots);
     free(vertices);
     free(runs);
+    free(comp_cell_table);
+    free(zigzag_cells);
     free(sorted_v);
     free(sorted_h);
     return succeeded;
-}
-
-static size_t lookup_danish_cell_slot(
-    const DanishCellHashSlot *table,
-    size_t table_mask,
-    int32_t column,
-    int32_t row
-) {
-    size_t slot = (size_t)hash_two_int32(column, row) & table_mask;
-    for (size_t probe = 0U; probe <= table_mask; probe += 1U) {
-        if (!table[slot].occupied) {
-            return SIZE_MAX;
-        }
-        if (table[slot].column == column && table[slot].row == row) {
-            return slot;
-        }
-        slot = (slot + 1U) & table_mask;
-    }
-    return SIZE_MAX;
 }
 
 /* Partition cells of one color into 8-connected components and emit one Danish chain per component. */
@@ -6985,10 +8309,6 @@ static bool try_draw_cross_merging_danish_chains(
     size_t matched_chains[MAX_TOUCHING_CHAINS] = {};
     size_t matched_chain_count = 0U;
 
-    if (profile.cross_style == CROSS_STYLE_CENTER) {
-        return false;
-    }
-
     const int32_t pitch = profile.cross_pitch_units;
     const int32_t cell_x = profile.grid_origin_x + cell_column * pitch;
     const int32_t cell_y = profile.grid_origin_y + cell_row * pitch;
@@ -7296,6 +8616,7 @@ bool optimize_masked_cross_routing(
                 }
             }
             if (is_diag) {
+                bool matched_eligible = false;
                 int32_t pitch_err = seg_pitch - pitch;
                 if (pitch_err < 0) {
                     pitch_err = -pitch_err;
@@ -7321,16 +8642,24 @@ bool optimize_masked_cross_routing(
                                     consumed[seg_id + 1U] = 1U;
                                 }
                                 chain_has_consumed = true;
+                                matched_eligible = true;
                             }
                             break;
                         }
                         lookup_slot = (lookup_slot + 1U) & table_mask;
                     }
                 }
-                if (paired) {
-                    local_index += 1U;
+                if (matched_eligible) {
+                    if (paired) {
+                        local_index += 1U;
+                    }
+                    continue;
                 }
-                continue;
+                if (!paired) {
+                    continue;
+                }
+                /* Unmatched paired half-diagonal (e.g. corner-crossing pair): test p0->pts[local_index+1] individually. */
+                p1 = pts[local_index + 1U];
             }
             if (is_cross_center_connector(p0, p1, pitch)) {
                 const int32_t mid_x = (int32_t)(((int64_t)p0.position_x + (int64_t)p1.position_x) / 2LL);
@@ -7387,7 +8716,7 @@ bool optimize_masked_cross_routing(
                 }
             }
 
-            /* Consume 1..2 short grid-edge travel segments directly bridging consumed crosses. */
+            /* Consume short travel/lock/center-V connector gaps adjacent to consumed crosses. */
             size_t local_index = 0U;
             while (local_index < chain_segments) {
                 if (consumed[flat_segment + local_index] != 0U) {
@@ -7401,20 +8730,41 @@ bool optimize_masked_cross_routing(
                 const size_t gap_len = local_index - gap_start;
                 const bool bounded_left = (gap_start > 0U && consumed[flat_segment + gap_start - 1U] != 0U);
                 const bool bounded_right = (local_index < chain_segments && consumed[flat_segment + local_index] != 0U);
-                if (gap_len <= 2U && (bounded_left || bounded_right)) {
+                if (gap_len <= 6U && (bounded_left || bounded_right)) {
                     bool all_short_connectors = true;
+                    size_t edge_bridge_count = 0U;
                     for (size_t offset = gap_start; offset < local_index; offset += 1U) {
                         const size_t seg_id = flat_segment + offset;
                         if (use_mask && (seg_id >= mask_length || segment_mask[seg_id] == 0U)) {
                             all_short_connectors = false;
                             break;
                         }
-                        if (!segment_is_grid_edge_for_pitch(pts[offset], pts[offset + 1U], pitch) &&
-                            point_distance_squared_i64(pts[offset], pts[offset + 1U]) >
-                                (int64_t)(pitch + 4) * (int64_t)(pitch + 4)) {
-                            all_short_connectors = false;
-                            break;
+                        const StitchPoint a = pts[offset];
+                        const StitchPoint b = pts[offset + 1U];
+                        int64_t dx = (int64_t)b.position_x - (int64_t)a.position_x;
+                        if (dx < 0LL) {
+                            dx = -dx;
                         }
+                        int64_t dy = (int64_t)b.position_y - (int64_t)a.position_y;
+                        if (dy < 0LL) {
+                            dy = -dy;
+                        }
+                        if (dx <= 5LL && dy <= 5LL) {
+                            continue;
+                        }
+                        if (is_cross_center_connector(a, b, pitch)) {
+                            continue;
+                        }
+                        if (segment_is_grid_edge_for_pitch(a, b, pitch) ||
+                            point_distance_squared_i64(a, b) <=
+                                (int64_t)(pitch + 4) * (int64_t)(pitch + 4)) {
+                            edge_bridge_count += 1U;
+                            if (edge_bridge_count <= 2U) {
+                                continue;
+                            }
+                        }
+                        all_short_connectors = false;
+                        break;
                     }
                     if (all_short_connectors) {
                         for (size_t offset = gap_start; offset < local_index; offset += 1U) {
@@ -7458,9 +8808,6 @@ bool optimize_masked_cross_routing(
 
     CrossGridInfo danish_base = grid;
     danish_base.use_sampled_template = false;
-    if (danish_base.cross_style != CROSS_STYLE_LAYERED) {
-        danish_base.cross_style = CROSS_STYLE_EDGE;
-    }
 
     for (size_t block_index = 0U; block_index < source->block_count; block_index += 1U) {
         flat_segment = 0U;
@@ -7525,48 +8872,54 @@ bool optimize_masked_cross_routing(
             continue;
         }
 
-        for (int32_t target_passes = MIN_CROSS_PASSES; target_passes <= MAX_CROSS_PASSES; target_passes += 1) {
-            size_t group_count = 0U;
-            for (size_t slot_index = 0U; slot_index < table_capacity; slot_index += 1U) {
-                const CrossCellStat stat = cell_table[slot_index];
-                if (!stat.is_occupied ||
-                    stat.color_block_index != block_index ||
-                    stat.slash_count == 0U ||
-                    stat.backslash_count == 0U) {
-                    continue;
-                }
-                int32_t cell_passes = (int32_t)(((uint32_t)stat.slash_count + (uint32_t)stat.backslash_count + 1U) / 2U);
-                if (cell_passes < MIN_CROSS_PASSES) {
-                    cell_passes = MIN_CROSS_PASSES;
-                }
-                if (cell_passes > MAX_CROSS_PASSES) {
-                    cell_passes = MAX_CROSS_PASSES;
-                }
-                if (cell_passes != target_passes) {
-                    continue;
-                }
-                group_cells[group_count] = (CrossGridCell){
-                    .column = stat.cell_col,
-                    .row = stat.cell_row
-                };
-                group_count += 1U;
-            }
-            if (group_count == 0U) {
+        uint32_t pass_counts[MAX_CROSS_PASSES + 1] = {};
+        size_t group_count = 0U;
+        for (size_t slot_index = 0U; slot_index < table_capacity; slot_index += 1U) {
+            const CrossCellStat stat = cell_table[slot_index];
+            if (!stat.is_occupied ||
+                stat.color_block_index != block_index ||
+                stat.slash_count == 0U ||
+                stat.backslash_count == 0U) {
                 continue;
             }
-            CrossGridInfo group_profile = danish_base;
-            group_profile.cross_passes = target_passes;
-            if (!build_danish_chains_for_cells(
-                    group_cells,
-                    group_count,
-                    group_profile,
-                    block_index,
-                    true,
-                    true,
-                    result
-                )) {
-                goto cleanup;
+            int32_t cell_passes = (int32_t)(((uint32_t)stat.slash_count + (uint32_t)stat.backslash_count + 1U) / 2U);
+            if (cell_passes < MIN_CROSS_PASSES) {
+                cell_passes = MIN_CROSS_PASSES;
             }
+            if (cell_passes > MAX_CROSS_PASSES) {
+                cell_passes = MAX_CROSS_PASSES;
+            }
+            pass_counts[cell_passes] += 1U;
+            group_cells[group_count] = (CrossGridCell){
+                .column = stat.cell_col,
+                .row = stat.cell_row
+            };
+            group_count += 1U;
+        }
+        if (group_count == 0U) {
+            continue;
+        }
+
+        int32_t block_passes = danish_base.cross_passes;
+        uint32_t best_pass_votes = 0U;
+        for (int32_t passes = MIN_CROSS_PASSES; passes <= MAX_CROSS_PASSES; passes += 1) {
+            if (pass_counts[passes] > best_pass_votes) {
+                best_pass_votes = pass_counts[passes];
+                block_passes = passes;
+            }
+        }
+        CrossGridInfo group_profile = danish_base;
+        group_profile.cross_passes = block_passes;
+        if (!build_danish_chains_for_cells(
+                group_cells,
+                group_count,
+                group_profile,
+                block_index,
+                true,
+                true,
+                result
+            )) {
+            goto cleanup;
         }
     }
 
@@ -9477,10 +10830,6 @@ bool build_strip_design(const StripPattern *pattern, StitchDesign *result) {
         passes = MAX_CROSS_PASSES;
     }
 
-    CrossStitchStyle strip_style = pattern->cross_style;
-    if (strip_style != CROSS_STYLE_LAYERED) {
-        strip_style = CROSS_STYLE_EDGE;
-    }
     const CrossGridInfo strip_profile = {
         .cross_pitch_units = pitch,
         .grid_origin_x = 0,
@@ -9488,7 +10837,7 @@ bool build_strip_design(const StripPattern *pattern, StitchDesign *result) {
         .cross_passes = passes,
         .raw_detected_passes = passes,
         .top_diagonal = pattern->top_diagonal,
-        .cross_style = strip_style,
+        .cross_style = pattern->cross_style,
         .route_mode = pattern->route_mode,
         .detected_from_design = true
     };

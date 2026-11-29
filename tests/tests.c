@@ -4723,6 +4723,596 @@ cleanup:
     return passed;
 }
 
+typedef struct {
+    int32_t column;
+    int32_t row;
+} TestGridCell;
+
+typedef struct {
+    size_t slash_count;
+    size_t backslash_count;
+    size_t edge_count;
+    size_t half_diag_count;
+    size_t interior_micro_count;
+    size_t other_count;
+    uint32_t max_hole_hits;
+} SyntheticChainMetrics;
+
+static bool measure_single_chain_metrics(
+    const StitchDesign *design,
+    size_t chain_index,
+    int32_t pitch,
+    SyntheticChainMetrics *out
+) {
+    if (design == nullptr || out == nullptr || chain_index >= design->chain_count) {
+        return false;
+    }
+    *out = (SyntheticChainMetrics){};
+    const StitchChain ch = design->chains[chain_index];
+    if (ch.point_count < 8U || !ch.start_was_cut || !ch.end_was_cut) {
+        return false;
+    }
+    const StitchPoint *pts = &design->points[ch.point_offset];
+    const size_t body_start = 3U;
+    const size_t body_end = ch.point_count - 3U;
+
+    for (size_t i = body_start; i + 1U < body_end; i += 1U) {
+        const int32_t dx = pts[i + 1U].position_x - pts[i].position_x;
+        const int32_t dy = pts[i + 1U].position_y - pts[i].position_y;
+        int32_t ax = dx;
+        if (ax < 0) {
+            ax = -ax;
+        }
+        int32_t ay = dy;
+        if (ay < 0) {
+            ay = -ay;
+        }
+        if ((int64_t)ax * (int64_t)ax + (int64_t)ay * (int64_t)ay < 25LL) {
+            out->interior_micro_count += 1U;
+        }
+        if (ax == pitch && ay == pitch) {
+            if ((dx > 0 && dy > 0) || (dx < 0 && dy < 0)) {
+                out->backslash_count += 1U;
+            } else {
+                out->slash_count += 1U;
+            }
+        } else if ((ax == 0 && ay == pitch) || (ay == 0 && ax == pitch)) {
+            out->edge_count += 1U;
+        } else if (is_cross_center_connector(pts[i], pts[i + 1U], pitch)) {
+            out->half_diag_count += 1U;
+        } else {
+            out->other_count += 1U;
+        }
+    }
+
+    for (size_t i = body_start; i < body_end; i += 1U) {
+        uint32_t hits = 0U;
+        for (size_t j = body_start; j < body_end; j += 1U) {
+            if (pts[i].position_x == pts[j].position_x &&
+                pts[i].position_y == pts[j].position_y) {
+                hits += 1U;
+            }
+        }
+        if (hits > out->max_hole_hits) {
+            out->max_hole_hits = hits;
+        }
+    }
+    return true;
+}
+
+static bool append_synthetic_embird_center_cross(
+    StitchDesign *design,
+    int32_t x0,
+    int32_t y0,
+    int32_t pitch,
+    int32_t passes
+) {
+    const int32_t cx = x0 + pitch / 2;
+    const int32_t cy = y0 + pitch / 2;
+    const int32_t x1 = x0 + pitch;
+    const int32_t y1 = y0 + pitch;
+    /* Real Embird Center-V: from (x0,y0) -> (cx,cy) -> (x0,y1) -> / passes -> (cx,cy) -> (x0,y0) -> \ passes -> (cx,cy) -> (x1,y0). */
+    if (!design_append_point(design, cx, cy) ||
+        !design_append_point(design, x0, y1)) {
+        return false;
+    }
+    for (int32_t pass = 0; pass < passes; pass += 1) {
+        if ((pass % 2) == 0) {
+            if (!design_append_point(design, x1, y0)) {
+                return false;
+            }
+        } else {
+            if (!design_append_point(design, x0, y1)) {
+                return false;
+            }
+        }
+    }
+    if (!design_append_point(design, cx, cy) ||
+        !design_append_point(design, x0, y0)) {
+        return false;
+    }
+    for (int32_t pass = 0; pass < passes; pass += 1) {
+        if ((pass % 2) == 0) {
+            if (!design_append_point(design, x1, y1)) {
+                return false;
+            }
+        } else {
+            if (!design_append_point(design, x0, y0)) {
+                return false;
+            }
+        }
+    }
+    return design_append_point(design, cx, cy) &&
+           design_append_point(design, x1, y0);
+}
+
+static bool test_real_pattern_zigzag_corners_and_detection(void) {
+    bool passed = false;
+    const char *frame_jef_path = "/tmp/embroidery_test_frame_zig.jef";
+    const char *frame_pes_path = "/tmp/embroidery_test_frame_zig.pes";
+    const char *center_jef_path = "/tmp/embroidery_test_center_zig.jef";
+    const char *center_pes_path = "/tmp/embroidery_test_center_zig.pes";
+
+    EditorState default_state = {};
+    StitchDesign frame_row_3x = {};
+    StitchDesign frame_zig_e2 = {};
+    StitchDesign frame_zig_c2 = {};
+    StitchDesign frame_zig_e3 = {};
+    StitchDesign frame_zig_c3 = {};
+    StitchDesign l_shape_e2 = {};
+    StitchDesign u_shape_e2 = {};
+    StitchDesign fine_2cell = {};
+    StitchDesign fine_stair = {};
+    StitchDesign embird_22_1x = {};
+    StitchDesign embird_21_3x = {};
+    StitchDesign center_draw = {};
+    StitchDesign embird_opt_src = {};
+    StitchDesign embird_opt_ze = {};
+    StitchDesign embird_opt_zc = {};
+    StitchDesign reloaded_jef = {};
+    StitchDesign reloaded_pes = {};
+    DesignSpatialIndex spatial = {};
+    ScratchArena scratch = {};
+    uint8_t *raw_jef = nullptr;
+    size_t raw_jef_size = 0U;
+    uint8_t *raw_pes = nullptr;
+    size_t raw_pes_size = 0U;
+
+    spatial_index_init(&spatial);
+    scratch_arena_init(&scratch);
+    init_default_editor_state(&default_state);
+
+    /* 1. Empirical Janome/Brother default new-design profile: 1.8 mm, 3x, Edge, Zig. */
+    if (!assert_condition(
+            default_state.grid.cross_pitch_units == 18 &&
+            default_state.grid.cross_passes == 3 &&
+            default_state.grid.cross_style == CROSS_STYLE_EDGE &&
+            default_state.grid.route_mode == CROSS_ROUTE_ZIGZAG &&
+            default_state.strip_pattern.pitch_units == 18 &&
+            default_state.strip_pattern.passes == 3 &&
+            default_state.strip_pattern.cross_style == CROSS_STYLE_EDGE &&
+            default_state.strip_pattern.route_mode == CROSS_ROUTE_ZIGZAG,
+            "new blank designs default to 1.8 mm, 3x, Edge, Zig on grid and Strip"
+        )) {
+        goto cleanup;
+    }
+
+    /* 2. 1-cell-wide L-shape (11 cells, 1 corner), U-shape (15 cells, 2 corners), hollow 6x6 frame (20 cells, 4 corners). */
+    static const TestGridCell l_cells[11] = {
+        {0, 0}, {1, 0}, {2, 0}, {3, 0}, {4, 0}, {5, 0},
+        {5, 1}, {5, 2}, {5, 3}, {5, 4}, {5, 5}
+    };
+    static const TestGridCell u_cells[15] = {
+        {0, 0}, {0, 1}, {0, 2}, {0, 3}, {0, 4},
+        {1, 4}, {2, 4}, {3, 4}, {4, 4}, {5, 4},
+        {5, 3}, {5, 2}, {5, 1}, {5, 0}, {6, 0}
+    };
+    static const TestGridCell frame_cells[20] = {
+        {0, 0}, {1, 0}, {2, 0}, {3, 0}, {4, 0}, {5, 0},
+        {5, 1}, {5, 2}, {5, 3}, {5, 4}, {5, 5},
+        {4, 5}, {3, 5}, {2, 5}, {1, 5}, {0, 5},
+        {0, 4}, {0, 3}, {0, 2}, {0, 1}
+    };
+
+    const CrossGridInfo prof_row_3x = {
+        .cross_pitch_units = 18, .cross_passes = 3, .top_diagonal = CROSS_TOP_BACKSLASH,
+        .cross_style = CROSS_STYLE_EDGE, .route_mode = CROSS_ROUTE_DANISH
+    };
+    const CrossGridInfo prof_zig_e2 = {
+        .cross_pitch_units = 18, .cross_passes = 2, .top_diagonal = CROSS_TOP_BACKSLASH,
+        .cross_style = CROSS_STYLE_EDGE, .route_mode = CROSS_ROUTE_ZIGZAG
+    };
+    const CrossGridInfo prof_zig_c2 = {
+        .cross_pitch_units = 18, .cross_passes = 2, .top_diagonal = CROSS_TOP_BACKSLASH,
+        .cross_style = CROSS_STYLE_CENTER, .route_mode = CROSS_ROUTE_ZIGZAG
+    };
+    const CrossGridInfo prof_zig_e3 = {
+        .cross_pitch_units = 18, .cross_passes = 3, .top_diagonal = CROSS_TOP_BACKSLASH,
+        .cross_style = CROSS_STYLE_EDGE, .route_mode = CROSS_ROUTE_ZIGZAG
+    };
+    const CrossGridInfo prof_zig_c3 = {
+        .cross_pitch_units = 18, .cross_passes = 3, .top_diagonal = CROSS_TOP_BACKSLASH,
+        .cross_style = CROSS_STYLE_CENTER, .route_mode = CROSS_ROUTE_ZIGZAG
+    };
+
+    size_t blk = 0U;
+    if (!design_append_block(&l_shape_e2, janome_palette[10], 10U, true, &blk) ||
+        !design_append_block(&u_shape_e2, janome_palette[10], 10U, true, &blk) ||
+        !design_append_block(&frame_row_3x, janome_palette[10], 10U, true, &blk) ||
+        !design_append_block(&frame_zig_e2, janome_palette[10], 10U, true, &blk) ||
+        !design_append_block(&frame_zig_c2, janome_palette[10], 10U, true, &blk) ||
+        !design_append_block(&frame_zig_e3, janome_palette[10], 10U, true, &blk) ||
+        !design_append_block(&frame_zig_c3, janome_palette[10], 10U, true, &blk)) {
+        goto cleanup;
+    }
+    for (size_t i = 0U; i < 11U; i += 1U) {
+        if (!draw_single_cross_into_design(&l_shape_e2, prof_zig_e2, l_cells[i].column, l_cells[i].row, blk)) {
+            goto cleanup;
+        }
+    }
+    for (size_t i = 0U; i < 15U; i += 1U) {
+        if (!draw_single_cross_into_design(&u_shape_e2, prof_zig_e2, u_cells[i].column, u_cells[i].row, blk)) {
+            goto cleanup;
+        }
+    }
+    for (size_t i = 0U; i < 20U; i += 1U) {
+        if (!draw_single_cross_into_design(&frame_row_3x, prof_row_3x, frame_cells[i].column, frame_cells[i].row, blk) ||
+            !draw_single_cross_into_design(&frame_zig_e2, prof_zig_e2, frame_cells[i].column, frame_cells[i].row, blk) ||
+            !draw_single_cross_into_design(&frame_zig_c2, prof_zig_c2, frame_cells[i].column, frame_cells[i].row, blk) ||
+            !draw_single_cross_into_design(&frame_zig_e3, prof_zig_e3, frame_cells[i].column, frame_cells[i].row, blk) ||
+            !draw_single_cross_into_design(&frame_zig_c3, prof_zig_c3, frame_cells[i].column, frame_cells[i].row, blk)) {
+            goto cleanup;
+        }
+    }
+
+    SyntheticChainMetrics l_m = {};
+    SyntheticChainMetrics u_m = {};
+    SyntheticChainMetrics fe2_m = {};
+    SyntheticChainMetrics fc2_m = {};
+    SyntheticChainMetrics fe3_m = {};
+    SyntheticChainMetrics fc3_m = {};
+    if (!assert_condition(
+            l_shape_e2.chain_count == 1U &&
+            u_shape_e2.chain_count == 1U &&
+            frame_zig_e2.chain_count == 1U &&
+            frame_zig_c2.chain_count == 1U &&
+            frame_zig_e3.chain_count == 1U &&
+            frame_zig_c3.chain_count == 1U &&
+            measure_single_chain_metrics(&l_shape_e2, 0U, 18, &l_m) &&
+            measure_single_chain_metrics(&u_shape_e2, 0U, 18, &u_m) &&
+            measure_single_chain_metrics(&frame_zig_e2, 0U, 18, &fe2_m) &&
+            measure_single_chain_metrics(&frame_zig_c2, 0U, 18, &fc2_m) &&
+            measure_single_chain_metrics(&frame_zig_e3, 0U, 18, &fe3_m) &&
+            measure_single_chain_metrics(&frame_zig_c3, 0U, 18, &fc3_m),
+            "2D 90-degree L/U/Frame shapes merge into 1 continuous chain in both Edge and Center styles"
+        )) {
+        goto cleanup;
+    }
+
+    if (!assert_condition(
+            l_m.slash_count == 22U && l_m.backslash_count == 22U && l_m.edge_count == 1U && l_m.other_count == 0U &&
+            u_m.slash_count == 30U && u_m.backslash_count == 30U && u_m.edge_count == 1U && u_m.other_count == 0U &&
+            fe2_m.slash_count == 40U && fe2_m.backslash_count == 40U && fe2_m.edge_count == 1U &&
+            fe2_m.interior_micro_count == 0U && fe2_m.max_hole_hits <= 6U &&
+            fc2_m.slash_count == 40U && fc2_m.backslash_count == 40U && fc2_m.edge_count == 0U &&
+            fc2_m.half_diag_count == 2U && fc2_m.interior_micro_count == 0U && fc2_m.other_count == 0U,
+            "2x even-pass Zigzag has ZERO edges at all 90-deg corners (1 edge in Edge, 0 visible edges in Center)"
+        )) {
+        goto cleanup;
+    }
+
+    const DesignStats frame_row_stats = compute_design_stats(&frame_row_3x);
+    const DesignStats frame_ze3_stats = compute_design_stats(&frame_zig_e3);
+    const DesignStats frame_zc3_stats = compute_design_stats(&frame_zig_c3);
+    if (!assert_condition(
+            fe3_m.slash_count == 60U && fe3_m.backslash_count == 60U &&
+            fe3_m.interior_micro_count == 0U && fe3_m.other_count == 0U &&
+            fe3_m.edge_count == 7U &&
+            frame_ze3_stats.stitch_count * 10U < frame_row_stats.stitch_count * 7U &&
+            fc3_m.slash_count == 60U && fc3_m.backslash_count == 60U &&
+            fc3_m.edge_count == 0U && fc3_m.interior_micro_count == 0U && fc3_m.other_count == 0U &&
+            frame_zc3_stats.stitch_count < frame_row_stats.stitch_count &&
+            verify_scaled_chain_stitch_safety(&frame_zig_e3, true) &&
+            verify_scaled_chain_stitch_safety(&frame_zig_c3, true),
+            "3x odd-pass hollow 6x6 frame saves >30% stitches vs Row and emits 0 visible edges in Center style"
+        )) {
+        goto cleanup;
+    }
+
+    /* Export hollow frame Zig Edge & Zig Center to JEF/PES: 0 interior jumps, 0 PEC trims, clean reload. */
+    size_t jef_jumps = 999U;
+    size_t pes_trims = 999U;
+    if (!assert_condition(
+            write_jef_file(&frame_zig_e3, frame_jef_path) &&
+            read_binary_file(frame_jef_path, &raw_jef, &raw_jef_size) &&
+            count_jef_interior_jumps(raw_jef, raw_jef_size, &jef_jumps) &&
+            jef_jumps == 0U &&
+            write_pes_file(&frame_zig_c3, frame_pes_path) &&
+            read_binary_file(frame_pes_path, &raw_pes, &raw_pes_size) &&
+            count_pec_trims(raw_pes, raw_pes_size, &pes_trims) &&
+            pes_trims == 0U &&
+            load_embroidery_file(frame_jef_path, &reloaded_jef) &&
+            load_embroidery_file(frame_pes_path, &reloaded_pes) &&
+            reloaded_jef.chain_count == 1U &&
+            reloaded_pes.chain_count == 1U,
+            "2D corner-continuous Zigzag Edge/Center exports cleanly to .jef and .pes with 0 jumps/trims"
+        )) {
+        goto cleanup;
+    }
+
+    /* 3. Fine/small zigzag (1.2 mm 2-cell + 1.0 mm 2x staircase + 1.0 mm 3x L-strip with locks): Edge + Zig (no false Row/Center). */
+    const CrossGridInfo fine_12_prof = {
+        .cross_pitch_units = 12, .cross_passes = 2, .top_diagonal = CROSS_TOP_BACKSLASH,
+        .cross_style = CROSS_STYLE_EDGE, .route_mode = CROSS_ROUTE_ZIGZAG
+    };
+    const CrossGridInfo fine_10_2x_prof = {
+        .cross_pitch_units = 10, .cross_passes = 2, .top_diagonal = CROSS_TOP_BACKSLASH,
+        .cross_style = CROSS_STYLE_EDGE, .route_mode = CROSS_ROUTE_ZIGZAG
+    };
+    const CrossGridInfo fine_10_3x_prof = {
+        .cross_pitch_units = 10, .cross_passes = 3, .top_diagonal = CROSS_TOP_BACKSLASH,
+        .cross_style = CROSS_STYLE_EDGE, .route_mode = CROSS_ROUTE_ZIGZAG
+    };
+    if (!design_append_block(&fine_2cell, janome_palette[12], 12U, true, &blk) ||
+        !draw_single_cross_into_design(&fine_2cell, fine_12_prof, 0, 0, blk) ||
+        !draw_single_cross_into_design(&fine_2cell, fine_12_prof, 1, 0, blk)) {
+        goto cleanup;
+    }
+    if (!design_append_block(&fine_stair, janome_palette[14], 14U, true, &blk)) {
+        goto cleanup;
+    }
+    static const TestGridCell stair_cells[5] = {{0, 0}, {1, 0}, {1, 1}, {2, 1}, {2, 2}};
+    for (size_t i = 0U; i < 5U; i += 1U) {
+        if (!draw_single_cross_into_design(&fine_stair, fine_10_2x_prof, stair_cells[i].column, stair_cells[i].row, blk)) {
+            goto cleanup;
+        }
+    }
+    StitchDesign fine_l3 = {};
+    if (!design_append_block(&fine_l3, janome_palette[14], 14U, true, &blk)) {
+        free_stitch_design(&fine_l3);
+        goto cleanup;
+    }
+    static const TestGridCell fine_l_cells[5] = {{0, 0}, {1, 0}, {2, 0}, {3, 0}, {3, 1}};
+    for (size_t i = 0U; i < 5U; i += 1U) {
+        if (!draw_single_cross_into_design(&fine_l3, fine_10_3x_prof, fine_l_cells[i].column, fine_l_cells[i].row, blk)) {
+            free_stitch_design(&fine_l3);
+            goto cleanup;
+        }
+    }
+
+    const CrossGridInfo det_fine_2 = detect_cross_stitch_grid(&fine_2cell);
+    const CrossGridInfo det_fine_stair = detect_cross_stitch_grid(&fine_stair);
+    const CrossGridInfo det_fine_l3 = detect_cross_stitch_grid(&fine_l3);
+    free_stitch_design(&fine_l3);
+    CrossGridInfo picked_fine = {};
+    size_t picked_blk = 99U;
+    bool picked_ok = false;
+    if (!spatial_index_build(&spatial, &fine_2cell, det_fine_2.cross_pitch_units, &scratch)) {
+        goto cleanup;
+    }
+    if (!assert_condition(
+            det_fine_2.cross_pitch_units == 12 &&
+            det_fine_2.cross_style == CROSS_STYLE_EDGE &&
+            det_fine_2.route_mode == CROSS_ROUTE_ZIGZAG &&
+            det_fine_stair.cross_pitch_units == 10 &&
+            det_fine_stair.cross_style == CROSS_STYLE_EDGE &&
+            det_fine_stair.route_mode == CROSS_ROUTE_ZIGZAG &&
+            det_fine_l3.cross_pitch_units == 10 &&
+            det_fine_l3.cross_style == CROSS_STYLE_EDGE &&
+            det_fine_l3.route_mode == CROSS_ROUTE_ZIGZAG &&
+            detect_cross_profile_at_point(&fine_2cell, &spatial, 6, 6, det_fine_2, &picked_fine, &picked_blk, &picked_ok) &&
+            picked_ok &&
+            picked_fine.cross_pitch_units == 12 &&
+            picked_fine.cross_style == CROSS_STYLE_EDGE &&
+            picked_fine.route_mode == CROSS_ROUTE_ZIGZAG,
+            "fine 1.0/1.2 mm short, staircase & L zigzags detect Edge + Zig without false Row or false Center from locks"
+        )) {
+        goto cleanup;
+    }
+
+    /* 4. Real-style Embird Center-V (2.2 mm 1x and 2.1 mm 3x): no pitch-halving, exact Center detection, exact Pick Sampled. */
+    if (!design_append_block(&embird_22_1x, janome_palette[5], 5U, true, &blk) ||
+        !design_append_block(&embird_21_3x, janome_palette[6], 6U, true, &blk)) {
+        goto cleanup;
+    }
+    const size_t e22_off = embird_22_1x.point_count;
+    if (!design_append_point(&embird_22_1x, 0, 0)) {
+        goto cleanup;
+    }
+    for (int32_t col = 0; col < 6; col += 1) {
+        if (!append_synthetic_embird_center_cross(&embird_22_1x, col * 22, 0, 22, 1)) {
+            goto cleanup;
+        }
+    }
+    if (!design_append_chain(&embird_22_1x, e22_off, embird_22_1x.point_count - e22_off, blk, false, false)) {
+        goto cleanup;
+    }
+    recompute_design_bounds(&embird_22_1x);
+
+    const size_t e21_off = embird_21_3x.point_count;
+    if (!design_append_point(&embird_21_3x, 0, 0)) {
+        goto cleanup;
+    }
+    for (int32_t col = 0; col < 6; col += 1) {
+        if (!append_synthetic_embird_center_cross(&embird_21_3x, col * 21, 0, 21, 3)) {
+            goto cleanup;
+        }
+    }
+    if (!design_append_chain(&embird_21_3x, e21_off, embird_21_3x.point_count - e21_off, blk, false, false)) {
+        goto cleanup;
+    }
+    recompute_design_bounds(&embird_21_3x);
+
+    const CrossGridInfo det_e22 = detect_cross_stitch_grid(&embird_22_1x);
+    const CrossGridInfo det_e21 = detect_cross_stitch_grid(&embird_21_3x);
+    CrossGridInfo picked_e21 = {};
+    if (!spatial_index_build(&spatial, &embird_21_3x, det_e21.cross_pitch_units, &scratch)) {
+        goto cleanup;
+    }
+    if (!assert_condition(
+            det_e22.cross_pitch_units == 22 &&
+            det_e22.cross_passes == 1 &&
+            det_e22.cross_style == CROSS_STYLE_CENTER &&
+            det_e21.cross_pitch_units == 21 &&
+            det_e21.cross_passes == 3 &&
+            det_e21.cross_style == CROSS_STYLE_CENTER &&
+            detect_cross_profile_at_point(&embird_21_3x, &spatial, 31, 10, det_e21, &picked_e21, &picked_blk, &picked_ok) &&
+            picked_ok &&
+            picked_e21.cross_pitch_units == 21 &&
+            picked_e21.cross_passes == 3 &&
+            picked_e21.cross_style == CROSS_STYLE_CENTER &&
+            picked_e21.use_sampled_template,
+            "Embird Center-V 2.2mm 1x and 2.1mm 3x avoid pitch-halving and Pick cleanly as 2.1mm 3x Center Sampled"
+        )) {
+        goto cleanup;
+    }
+
+    /* 5. Native Center-style Draw X live chaining across a 5-cell L-shape + JEF/PES round-trip. */
+    if (!design_append_block(&center_draw, janome_palette[10], 10U, true, &blk)) {
+        goto cleanup;
+    }
+    static const TestGridCell c_l_cells[5] = {{0, 0}, {1, 0}, {2, 0}, {2, 1}, {2, 2}};
+    for (size_t i = 0U; i < 5U; i += 1U) {
+        if (!draw_single_cross_into_design(&center_draw, prof_zig_c3, c_l_cells[i].column, c_l_cells[i].row, blk)) {
+            goto cleanup;
+        }
+    }
+    SyntheticChainMetrics cdraw_m = {};
+    free(raw_jef);
+    raw_jef = nullptr;
+    free(raw_pes);
+    raw_pes = nullptr;
+    if (!assert_condition(
+            center_draw.chain_count == 1U &&
+            measure_single_chain_metrics(&center_draw, 0U, 18, &cdraw_m) &&
+            cdraw_m.slash_count == 15U &&
+            cdraw_m.backslash_count == 15U &&
+            cdraw_m.edge_count == 0U &&
+            cdraw_m.interior_micro_count == 0U &&
+            write_jef_file(&center_draw, center_jef_path) &&
+            read_binary_file(center_jef_path, &raw_jef, &raw_jef_size) &&
+            count_jef_interior_jumps(raw_jef, raw_jef_size, &jef_jumps) &&
+            jef_jumps == 0U &&
+            write_pes_file(&center_draw, center_pes_path) &&
+            read_binary_file(center_pes_path, &raw_pes, &raw_pes_size) &&
+            count_pec_trims(raw_pes, raw_pes_size, &pes_trims) &&
+            pes_trims == 0U,
+            "Draw X in native Center+Zig mode merges 5-cell L-shape into 1 chain with 0 visible edges & 0 jumps/trims"
+        )) {
+        goto cleanup;
+    }
+
+    /* 6. Optimize Route on synthetic Embird Center-V with 3-seg locks, corner-crossing half-diags, pass jitter + backstitch. */
+    size_t cross_blk = 0U;
+    size_t back_blk = 0U;
+    if (!design_append_block(&embird_opt_src, janome_palette[10], 10U, true, &cross_blk) ||
+        !design_append_block(&embird_opt_src, janome_palette[1], 1U, true, &back_blk)) {
+        goto cleanup;
+    }
+    const size_t opt1_off = embird_opt_src.point_count;
+    /* Embird-style 3-seg (3,3) start lock + 4 cells at 3x (one cell jittered to 2x) + 3-seg end lock. */
+    if (!design_append_point(&embird_opt_src, 0, 0) ||
+        !design_append_point(&embird_opt_src, 3, 3) ||
+        !design_append_point(&embird_opt_src, 0, 0) ||
+        !design_append_point(&embird_opt_src, 3, 3) ||
+        !design_append_point(&embird_opt_src, 0, 0) ||
+        !append_synthetic_embird_center_cross(&embird_opt_src, 0, 0, 18, 3) ||
+        !append_synthetic_embird_center_cross(&embird_opt_src, 18, 0, 18, 2) ||
+        !append_synthetic_embird_center_cross(&embird_opt_src, 36, 0, 18, 3) ||
+        !append_synthetic_embird_center_cross(&embird_opt_src, 54, 0, 18, 3) ||
+        !design_append_point(&embird_opt_src, 69, 3) ||
+        !design_append_point(&embird_opt_src, 72, 0) ||
+        !design_append_point(&embird_opt_src, 69, 3)) {
+        goto cleanup;
+    }
+    if (!design_append_chain(&embird_opt_src, opt1_off, embird_opt_src.point_count - opt1_off, cross_blk, false, false)) {
+        goto cleanup;
+    }
+    /* Second Embird chain directly adjacent below (with corner-crossing half-diag transition). */
+    const size_t opt2_off = embird_opt_src.point_count;
+    if (!design_append_point(&embird_opt_src, 54, 18) ||
+        !design_append_point(&embird_opt_src, 57, 21) ||
+        !design_append_point(&embird_opt_src, 54, 18) ||
+        !append_synthetic_embird_center_cross(&embird_opt_src, 54, 18, 18, 3) ||
+        !design_append_point(&embird_opt_src, 54, 36) ||
+        !append_synthetic_embird_center_cross(&embird_opt_src, 54, 36, 18, 3) ||
+        !design_append_point(&embird_opt_src, 69, 39) ||
+        !design_append_point(&embird_opt_src, 72, 36)) {
+        goto cleanup;
+    }
+    if (!design_append_chain(&embird_opt_src, opt2_off, embird_opt_src.point_count - opt2_off, cross_blk, false, false)) {
+        goto cleanup;
+    }
+    /* Untouched backstitch outline in color block 1. */
+    const StitchPoint back_line[4] = {{0, 0}, {18, 0}, {36, 0}, {54, 0}};
+    if (!append_locked_subchain(&embird_opt_src, back_line, 0U, 4U, back_blk, false, false)) {
+        goto cleanup;
+    }
+    recompute_design_bounds(&embird_opt_src);
+
+    const DesignStats embird_before = compute_design_stats(&embird_opt_src);
+    RouteOptimizeReport rep_ze = {};
+    RouteOptimizeReport rep_zc = {};
+    SyntheticChainMetrics opt_zc_m = {};
+    if (!assert_condition(
+            optimize_masked_cross_routing(&embird_opt_src, prof_zig_e3, nullptr, 0U, &embird_opt_ze, &rep_ze) &&
+            optimize_masked_cross_routing(&embird_opt_src, prof_zig_c3, nullptr, 0U, &embird_opt_zc, &rep_zc) &&
+            rep_ze.chains_after == 2U &&
+            rep_ze.preserved_non_cross_chains == 1U &&
+            rep_ze.jumps_after == 0U &&
+            rep_ze.stitches_after < embird_before.stitch_count &&
+            rep_zc.chains_after == 2U &&
+            rep_zc.preserved_non_cross_chains == 1U &&
+            rep_zc.jumps_after == 0U &&
+            rep_zc.stitches_after < embird_before.stitch_count &&
+            measure_single_chain_metrics(&embird_opt_zc, 0U, 18, &opt_zc_m) &&
+            opt_zc_m.edge_count == 0U &&
+            opt_zc_m.slash_count == 18U &&
+            opt_zc_m.backslash_count == 18U &&
+            opt_zc_m.interior_micro_count == 0U,
+            "Optimize Route merges Embird Center-V chains without orphan lock stubs or pass-jitter fragmentation"
+        )) {
+        goto cleanup;
+    }
+
+    printf(
+        "[PASS] Real-pattern regressions: 2D 90-deg corners (Row %zu vs ZigE %zu vs ZigC %zu), fine Zig, Embird Center-V\n",
+        frame_row_stats.stitch_count,
+        frame_ze3_stats.stitch_count,
+        frame_zc3_stats.stitch_count
+    );
+    passed = true;
+
+cleanup:
+    free(raw_pes);
+    free(raw_jef);
+    scratch_arena_free(&scratch);
+    spatial_index_free(&spatial);
+    free_editor_state(&default_state);
+    free_stitch_design(&reloaded_pes);
+    free_stitch_design(&reloaded_jef);
+    free_stitch_design(&embird_opt_zc);
+    free_stitch_design(&embird_opt_ze);
+    free_stitch_design(&embird_opt_src);
+    free_stitch_design(&center_draw);
+    free_stitch_design(&embird_21_3x);
+    free_stitch_design(&embird_22_1x);
+    free_stitch_design(&fine_stair);
+    free_stitch_design(&fine_2cell);
+    free_stitch_design(&u_shape_e2);
+    free_stitch_design(&l_shape_e2);
+    free_stitch_design(&frame_zig_c3);
+    free_stitch_design(&frame_zig_e3);
+    free_stitch_design(&frame_zig_c2);
+    free_stitch_design(&frame_zig_e2);
+    free_stitch_design(&frame_row_3x);
+    (void)remove(frame_jef_path);
+    (void)remove(frame_pes_path);
+    (void)remove(center_jef_path);
+    (void)remove(center_pes_path);
+    return passed;
+}
+
 int main(void) {
     if (!test_invalid_and_corrupt_inputs()) {
         return EXIT_FAILURE;
@@ -4767,6 +5357,9 @@ int main(void) {
         return EXIT_FAILURE;
     }
     if (!test_zigzag_routing_and_sampled_pick()) {
+        return EXIT_FAILURE;
+    }
+    if (!test_real_pattern_zigzag_corners_and_detection()) {
         return EXIT_FAILURE;
     }
     if (!test_optional_real_directory()) {
