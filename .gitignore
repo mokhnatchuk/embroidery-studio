@@ -21,4 +21,5 @@ build/
 
 # Temporary previews & OS junk
 *.png
+!assets/screenshot.png
 .DS_Store

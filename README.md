@@ -2,6 +2,8 @@
 
 Lightweight, native C23 + SDL3 cross-stitch embroidery editor for Linux.
 
+![Embroidery Studio](assets/screenshot.png)
+
 Runs natively on Wayland and X11 with HiDPI scaling, a fast cached software framebuffer (dirty-rect incremental updates), crisp FreeType2 antialiased typography (Latin + Ukrainian Cyrillic with automatic built-in 8×8 fallback), native system file dialogs, drag-and-drop support, and zero heavy GUI toolkit dependencies.
 
 ## Features
@@ -12,14 +14,16 @@ Runs natively on Wayland and X11 with HiDPI scaling, a fast cached software fram
   - `.pes` (Brother): `#PES0001` (`CEmbOne` + `CSewSeg`) with complete `PEC` stitch stream, jumps/trims, 64-color Brother thread palette mapping, and `48×38` 1-bit monochrome LCD preview thumbnails (composite + per-color)
   - Atomic file writes (`<target>.tmp.<pid>` + `fflush` + `fsync` + `rename` in the destination directory) for safe USB flash drive saving, plus a gentle status-bar note if a saved filename contains Cyrillic characters or spaces
 - **Automatic cross-stitch profile & route detection:** on load, detects cell pitch (`1.0–5.0 mm`), grid origin phase, actual thread thickness (`1x–8x` passes, tolerant to coordinate jitter and split half-diagonals), top diagonal direction (`\` vs `/`), construction style (`Edge`, `Center`, `Layered`), and routing mode (`Row` Danish vs `Zig` zigzag `/\/\/\/`), with manual controls in the right panel and direct template cloning via `Pick` (`Sampled`); new blank designs default to `1.8 mm`, `3x`, `Edge`, `Zig` (empirical Janome/Brother corpus optimum)
-- **Three visual stitch modes:**
-  - `Thread` (default): zoom-scaled rounded thread capsules with 1px shading (`0.35`, `0.45`, `0.60 mm`)
-  - `Blocks`: deduplicated cross-stitch chart squares with 1px cell gaps and backstitch contour overlay
+- **Three visual stitch modes & four canvas backgrounds:**
+  - `Thread` (default): zoom-scaled rounded thread capsules with 1px shading (`0.35`, `0.45`, `0.60 mm`) and automatic dark/light rim contrast
+  - `Blocks`: real 2D `/`×`\` intersection-verified cross-stitch chart squares (jitter-tolerant for real `.jef`/`.pes` files) with ≥1 px cell gaps and contour overlay drawn only for true non-cross stitches
   - `Line`: fast 1px technical stitch-path preview
-- **Compact split-layout interface with embedded Lucide icons:**
-  - Single-row `38 px` top bar with square icon buttons (`Open`, `Merge`, `Save`, `SaveAs`, `Strip`, `Undo`, `Redo`, `View`, `Fit`, `Drop`, `Panel`) and `*` unsaved-changes indicator
-  - Narrow `46 px` left tool rail with unified two-tone icon buttons (`1x` and HiDPI `2x`, 49 pre-baked glyphs from an embedded Lucide v1.84.0 ISC font subset via FreeType2) and zero-alloc hover tooltips showing full names & shortcuts (mirrored in the status bar)
-  - Collapsible `268 px` right panel (`Tab`) with text parameter readouts, icon action/toggle rows, and a scrollable color block list with mini-icons (**Right-Click** on a color row toggles **Solo** visibility)
+  - Canvas background presets (`B`): `White`, `Linen`, `Gray`, `Dark` with adaptive grid, hoop, and thread contrast
+- **Compact split-layout monochrome interface with embedded Lucide icons:**
+  - Pure neutral dark graphite palette (`R = G = B`) with light-gray active highlights and uniform `28×28 px` icon buttons (`1x` and HiDPI `2x`, 50 pre-baked glyphs from an embedded Lucide v1.84.0 subset via FreeType2)
+  - Single-row `38 px` top bar with 12 square icon buttons (`Open`, `Merge`, `Save`, `SaveAs`, `Strip`, `Undo`, `Redo`, `View`, `Canvas Bg`, `Fit`, `Drop`, `Panel`) and `*` unsaved-changes indicator
+  - Narrow `40 px` left tool rail with 15 square icon buttons and zero-alloc hover tooltips showing full names & shortcuts (mirrored in the status bar)
+  - Collapsible `268 px` right panel (`Tab`) on an 8-column `28 px` grid with parameter controls, an 8-icon action/toggle row, and a scrollable color block list with `24×24 px` mini-icons (**Right-Click** on a color row toggles **Solo** visibility)
   - Live drag dimensions badge (in mm and crosses), bottom stitch simulator (`0–100%`), and unsaved-changes guard on `Open` / `Quit`
 - **Native system file dialogs:** `Open`, `Merge`, and `Save As` use SDL3 native file dialogs (XDG Desktop Portal on Linux), plus drag-and-drop and CLI loading
 - **Cross-stitch editing tools:**
@@ -116,6 +120,7 @@ embroidery-studio [design.jef]
 | `Tab` | Collapse / expand right `Props + Colors` panel |
 | `Right-Click` (color row) | Toggle **Solo** visibility for a color block (right-click again to restore all) |
 | `T` | Cycle view mode (`Thread` → `Blocks` → `Line`) |
+| `B` | Cycle canvas background (`White` → `Linen` → `Gray` → `Dark`) |
 | `K` | Cycle thread thickness (`0.35` → `0.45` → `0.60 mm`) |
 | `P` | Cycle cross pass count (`1x`..`8x`) |
 | `X` / `D` / `Z` | Toggle top diagonal (`\` vs `/`) / cycle cross style (or exit `Sampled`) / toggle `Row` (Danish) vs `Zig` (zigzag `/\/\/\/`) |
@@ -143,3 +148,5 @@ embroidery-studio [design.jef]
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+UI icons are derived from [Lucide](https://lucide.dev) (ISC License).
