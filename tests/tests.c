@@ -5313,6 +5313,267 @@ cleanup:
     return passed;
 }
 
+static bool verify_icon_draws_strictly_inside_box(
+    PixelCanvas *canvas,
+    const UiFont *font,
+    UiIconKind icon,
+    int32_t box_x,
+    int32_t box_y,
+    int32_t box_size
+) {
+    const uint32_t bg = pack_rgb_pixel(17U, 19U, 23U);
+    const uint32_t fg = pack_rgb_pixel(240U, 244U, 248U);
+    reset_canvas_clip(canvas);
+    draw_filled_rectangle(canvas, 0, 0, canvas->width, canvas->height, bg);
+    draw_ui_icon(canvas, font, icon, box_x, box_y, box_size, fg);
+
+    size_t inside_lit = 0U;
+    size_t outside_lit = 0U;
+    for (int32_t py = 0; py < canvas->height; py += 1) {
+        for (int32_t px = 0; px < canvas->width; px += 1) {
+            const uint32_t pixel = canvas->pixels[(size_t)py * (size_t)canvas->width + (size_t)px];
+            if (pixel == bg) {
+                continue;
+            }
+            const bool inside =
+                px >= box_x && px < box_x + box_size &&
+                py >= box_y && py < box_y + box_size;
+            if (inside) {
+                inside_lit += 1U;
+            } else {
+                outside_lit += 1U;
+            }
+        }
+    }
+    return inside_lit > 0U && outside_lit == 0U;
+}
+
+static bool test_vector_icons_hybrid_layout_and_tooltips(void) {
+    bool passed = false;
+    PixelCanvas icon_canvas_1x = {};
+    PixelCanvas icon_canvas_2x = {};
+    PixelCanvas frame_canvas = {};
+    EditorState state = {};
+
+    init_default_editor_state(&state);
+    if (!assert_condition(
+            init_pixel_canvas(&icon_canvas_1x, 64, 64) &&
+            init_pixel_canvas(&icon_canvas_2x, 128, 128) &&
+            init_pixel_canvas(&frame_canvas, 1280, 720),
+            "init headless canvases for vector icon and tooltip tests"
+        )) {
+        goto cleanup;
+    }
+
+    /* 1. Every embedded Lucide icon renders non-empty pixels strictly inside its box at 1x and HiDPI 2x. */
+    UiFont hidpi_font = {};
+    (void)init_ui_font(&hidpi_font, UI_FONT_BASE_PIXEL_SIZE * 2);
+    size_t verified_icons = 0U;
+    for (uint8_t icon_raw = (uint8_t)UI_ICON_SELECT_ELEMENT; icon_raw < (uint8_t)UI_ICON_COUNT; icon_raw += 1U) {
+        const UiIconKind icon = (UiIconKind)icon_raw;
+        if (!assert_condition(
+                verify_icon_draws_strictly_inside_box(&icon_canvas_1x, &state.ui_font, icon, 22, 22, 22) &&
+                verify_icon_draws_strictly_inside_box(&icon_canvas_2x, &hidpi_font, icon, 44, 44, 44),
+                "embedded Lucide icon draws non-empty pixels strictly within bounds at 1x and HiDPI 2x"
+            )) {
+            free_ui_font(&hidpi_font);
+            goto cleanup;
+        }
+        verified_icons += 1U;
+    }
+    free_ui_font(&hidpi_font);
+
+    /* 2. Verify all button visual states (normal, hover, active, disabled, danger) render cleanly. */
+    const UiButton state_samples[5] = {
+        {.left_x = 12, .top_y = 12, .width = 34, .height = 34, .command_id = COMMAND_TOOL_DRAW_CROSS, .icon = UI_ICON_DRAW_CROSS, .icon_only = true},
+        {.left_x = 12, .top_y = 12, .width = 34, .height = 34, .command_id = COMMAND_TOOL_DRAW_CROSS, .icon = UI_ICON_DRAW_CROSS, .icon_only = true},
+        {.left_x = 12, .top_y = 12, .width = 34, .height = 34, .command_id = COMMAND_TOOL_DRAW_CROSS, .icon = UI_ICON_DRAW_CROSS, .icon_only = true, .is_active = true},
+        {.left_x = 12, .top_y = 12, .width = 34, .height = 34, .command_id = COMMAND_DELETE_SELECTION, .icon = UI_ICON_DELETE, .icon_only = true, .is_disabled = true},
+        {.left_x = 12, .top_y = 12, .width = 34, .height = 34, .command_id = COMMAND_DELETE_SELECTION, .icon = UI_ICON_DELETE, .icon_only = true, .is_danger = true}
+    };
+    const uint32_t bg_sentinel = pack_rgb_pixel(9U, 11U, 13U);
+    for (size_t state_index = 0U; state_index < 5U; state_index += 1U) {
+        reset_canvas_clip(&icon_canvas_1x);
+        draw_filled_rectangle(&icon_canvas_1x, 0, 0, icon_canvas_1x.width, icon_canvas_1x.height, bg_sentinel);
+        int32_t hover_x = 0;
+        int32_t hover_y = 0;
+        if (state_index == 1U) {
+            hover_x = 24;
+            hover_y = 24;
+        }
+        draw_ui_button(&icon_canvas_1x, &state.ui_font, &state_samples[state_index], hover_x, hover_y);
+        const uint32_t outside_px = icon_canvas_1x.pixels[0];
+        const uint32_t inside_px = icon_canvas_1x.pixels[14U * 64U + 14U];
+        if (!assert_condition(
+                outside_px == bg_sentinel && inside_px != bg_sentinel,
+                "icon button visual state draws strictly inside button box"
+            )) {
+            goto cleanup;
+        }
+    }
+
+    /* 3. Hybrid layout verification across 1920x1080, 1280x720, 960x1080, and HiDPI 2x (3840x2160). */
+    size_t blk = 0U;
+    if (!design_append_block(&state.design, janome_palette[10], 10U, true, &blk) ||
+        !draw_single_cross_into_design(&state.design, state.grid, 0, 0, blk)) {
+        goto cleanup;
+    }
+
+    static const int32_t test_widths[4] = {1920, 1280, 960, 3840};
+    static const int32_t test_heights[4] = {1080, 720, 1080, 2160};
+    static const double test_scales[4] = {1.0, 1.0, 1.0, 2.0};
+    for (size_t case_index = 0U; case_index < 4U; case_index += 1U) {
+        editor_set_ui_scale(&state, test_scales[case_index]);
+        const EditorLayout lay = compute_editor_layout(&state, test_widths[case_index], test_heights[case_index]);
+        if (!assert_condition(
+                LEFT_RAIL_WIDTH == 46 &&
+                lay.left_rail.width == (int32_t)(LEFT_RAIL_WIDTH * (int32_t)test_scales[case_index]) &&
+                lay.rail_button_count == 15U &&
+                verify_button_group_bounds_and_disjoint(&state.ui_font, lay.top_buttons, lay.top_button_count, lay.top_bar, "hybrid_top") &&
+                verify_button_group_bounds_and_disjoint(&state.ui_font, lay.rail_buttons, lay.rail_button_count, lay.left_rail, "hybrid_rail") &&
+                verify_button_group_bounds_and_disjoint(&state.ui_font, lay.prop_buttons, lay.prop_button_count, lay.right_panel, "hybrid_prop"),
+                "hybrid icon+text layout fits without overlap or overflow across 1080p, 720p, 960p, and HiDPI 2x"
+            )) {
+            goto cleanup;
+        }
+        size_t top_icon_count = 0U;
+        for (size_t btn_index = 0U; btn_index < lay.top_button_count; btn_index += 1U) {
+            if (lay.top_buttons[btn_index].icon != UI_ICON_NONE) {
+                top_icon_count += 1U;
+            }
+        }
+        if (!assert_condition(top_icon_count == 11U, "top bar exposes all 11 icon action buttons")) {
+            goto cleanup;
+        }
+        for (size_t btn_index = 0U; btn_index < lay.rail_button_count; btn_index += 1U) {
+            const UiButton btn = lay.rail_buttons[btn_index];
+            if (!assert_condition(
+                    btn.icon != UI_ICON_NONE && btn.icon_only && btn.width == btn.height,
+                    "left rail buttons are compact square icon-only buttons"
+                )) {
+                goto cleanup;
+            }
+        }
+    }
+    editor_set_ui_scale(&state, 1.0);
+
+    /* 4. Disabled state for Undo/Redo/Del when unavailable and active danger state for Del when selected. */
+    const EditorLayout lay_disabled = compute_editor_layout(&state, 1280, 720);
+    const UiButton del_disabled = lay_disabled.rail_buttons[14];
+    if (!assert_condition(
+            del_disabled.command_id == COMMAND_DELETE_SELECTION &&
+            del_disabled.is_disabled &&
+            !del_disabled.is_danger &&
+            hit_test_editor_buttons(&lay_disabled, del_disabled.left_x + 4, del_disabled.top_y + 4) == COMMAND_NONE,
+            "disabled Delete button ignores clicks when nothing is selected"
+        )) {
+        goto cleanup;
+    }
+    state.selected_segment_count = 4U;
+    const EditorLayout lay_enabled = compute_editor_layout(&state, 1280, 720);
+    const UiButton del_enabled = lay_enabled.rail_buttons[14];
+    if (!assert_condition(
+            !del_enabled.is_disabled &&
+            hit_test_editor_buttons(&lay_enabled, del_enabled.left_x + 4, del_enabled.top_y + 4) == COMMAND_DELETE_SELECTION,
+            "Delete button becomes enabled and accepts clicks when selection is active"
+        )) {
+        goto cleanup;
+    }
+
+    /* 5. Tooltip resolution and clamping near all 4 window edges + headless frame transition. */
+    char tip_title[96] = {};
+    char tip_hint[192] = {};
+    UiRect tip_anchor = {};
+    const UiButton draw_btn = lay_enabled.rail_buttons[2];
+    const UiButton open_btn = lay_enabled.top_buttons[0];
+    if (!assert_condition(
+            resolve_editor_tooltip(
+                &state,
+                &lay_enabled,
+                draw_btn.left_x + draw_btn.width / 2,
+                draw_btn.top_y + draw_btn.height / 2,
+                tip_title,
+                sizeof(tip_title),
+                tip_hint,
+                sizeof(tip_hint),
+                &tip_anchor
+            ) &&
+            strstr(tip_title, "Draw Cross") != nullptr &&
+            strstr(tip_hint, "Draw Cross") != nullptr &&
+            resolve_editor_tooltip(
+                &state,
+                &lay_enabled,
+                open_btn.left_x + open_btn.width / 2,
+                open_btn.top_y + open_btn.height / 2,
+                tip_title,
+                sizeof(tip_title),
+                tip_hint,
+                sizeof(tip_hint),
+                &tip_anchor
+            ) &&
+            strstr(tip_title, "Ctrl+O") != nullptr,
+            "tooltips resolve full tool name, shortcut, and status hint for rail and top icon buttons"
+        )) {
+        goto cleanup;
+    }
+
+    static const UiRect corner_anchors[4] = {
+        {0, 0, 28, 28},
+        {1252, 0, 28, 28},
+        {0, 692, 28, 28},
+        {1252, 692, 28, 28}
+    };
+    for (size_t corner_index = 0U; corner_index < 4U; corner_index += 1U) {
+        const UiRect clamped = compute_tooltip_rect(
+            &state.ui_font,
+            1.0,
+            "Save As (Ctrl+Shift+S)",
+            corner_anchors[corner_index],
+            1280,
+            720
+        );
+        if (!assert_condition(
+                clamped.width > 0 &&
+                clamped.height > 0 &&
+                clamped.x >= 0 &&
+                clamped.y >= 0 &&
+                clamped.x + clamped.width <= 1280 &&
+                clamped.y + clamped.height <= 720,
+                "tooltip rectangle stays clamped within window bounds near all 4 corners"
+            )) {
+            goto cleanup;
+        }
+    }
+
+    fit_camera_to_design(&state, frame_canvas.width, frame_canvas.height);
+    state.mouse_screen_x = draw_btn.left_x + draw_btn.width / 2;
+    state.mouse_screen_y = draw_btn.top_y + draw_btn.height / 2;
+    render_editor_frame(&frame_canvas, &state);
+    const bool had_tooltip_on_rail = state.stitch_cache.last_had_tooltip;
+    state.mouse_screen_x = lay_enabled.viewport.x + lay_enabled.viewport.width / 2;
+    state.mouse_screen_y = lay_enabled.viewport.y + lay_enabled.viewport.height / 2;
+    render_editor_frame(&frame_canvas, &state);
+    if (!assert_condition(
+            had_tooltip_on_rail && !state.stitch_cache.last_had_tooltip,
+            "headless frame activates tooltip on rail hover and clears it cleanly on viewport entry"
+        )) {
+        goto cleanup;
+    }
+
+    printf(
+        "[PASS] Vector icons (%zu icons at 1x/2x), hybrid layout (left rail 46px), and edge-clamped tooltips\n",
+        verified_icons
+    );
+    passed = true;
+
+cleanup:
+    free_editor_state(&state);
+    free_pixel_canvas(&frame_canvas);
+    free_pixel_canvas(&icon_canvas_2x);
+    free_pixel_canvas(&icon_canvas_1x);
+    return passed;
+}
+
 int main(void) {
     if (!test_invalid_and_corrupt_inputs()) {
         return EXIT_FAILURE;
@@ -5360,6 +5621,9 @@ int main(void) {
         return EXIT_FAILURE;
     }
     if (!test_real_pattern_zigzag_corners_and_detection()) {
+        return EXIT_FAILURE;
+    }
+    if (!test_vector_icons_hybrid_layout_and_tooltips()) {
         return EXIT_FAILURE;
     }
     if (!test_optional_real_directory()) {

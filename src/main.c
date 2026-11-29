@@ -1902,29 +1902,6 @@ static void handle_strip_command(
             }
             break;
         }
-        case STRIP_CMD_SAVE_JEF: {
-            StitchDesign generated = {};
-            if (!build_strip_design(&state->strip_pattern, &generated) || generated.chain_count == 0U) {
-                free_stitch_design(&generated);
-                set_status_message(state, "Strip is empty; paint crosses before saving");
-                break;
-            }
-            char fallback_base[MAX_PATH_BUFFER] = {};
-            const char *base_path = state->current_file_path;
-            if (!state->has_file_path) {
-                build_home_default_path("strip.jef", fallback_base, sizeof(fallback_base));
-                base_path = fallback_base;
-            }
-            char output_path[MAX_PATH_BUFFER] = {};
-            if (build_unique_suffixed_jef_path(base_path, "_strip", output_path, sizeof(output_path)) &&
-                write_jef_file(&generated, output_path)) {
-                set_saved_status_message(state, "Saved strip", output_path);
-            } else {
-                set_status_message(state, "Failed to save strip JEF");
-            }
-            free_stitch_design(&generated);
-            break;
-        }
         case STRIP_CMD_SAVE_AS:
             launch_native_file_dialog(host, state, DIALOG_ACTION_STRIP_SAVE_AS);
             break;
@@ -3086,7 +3063,8 @@ static void handle_mouse_motion(
     }
 
     const RenderViewport viewport = get_editor_viewport(state, canvas_width, canvas_height);
-    if (!point_is_in_box(mouse_x, mouse_y, viewport.left, viewport.top, viewport.width, viewport.height)) {
+    if (!point_is_in_box(mouse_x, mouse_y, viewport.left, viewport.top, viewport.width, viewport.height) ||
+        state->stitch_cache.last_had_tooltip) {
         state->needs_redraw = true;
     }
     editor_update_canvas_hover(state, mouse_x, mouse_y, canvas_width, canvas_height);

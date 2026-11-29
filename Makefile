@@ -51,7 +51,7 @@ $(RELEASE_OBJ_DIR)/ops.o: src/ops.c src/ops.h src/model.h | $(RELEASE_OBJ_DIR)
 $(RELEASE_OBJ_DIR)/render.o: src/render.c src/render.h src/ops.h src/model.h | $(RELEASE_OBJ_DIR)
 	$(CC) $(RELEASE_CFLAGS) -c $< -o $@
 
-$(RELEASE_OBJ_DIR)/ui.o: src/ui.c src/ui.h src/render.h src/ops.h src/model.h | $(RELEASE_OBJ_DIR)
+$(RELEASE_OBJ_DIR)/ui.o: src/ui.c src/ui.h src/icon_font_data.h src/render.h src/ops.h src/model.h | $(RELEASE_OBJ_DIR)
 	$(CC) $(RELEASE_CFLAGS) $(FREETYPE_CFLAGS) -c $< -o $@
 
 $(RELEASE_MAIN_OBJ): src/main.c src/ui.h src/render.h src/ops.h src/formats.h src/model.h | $(RELEASE_OBJ_DIR)
@@ -72,7 +72,7 @@ $(ASAN_OBJ_DIR)/ops.o: src/ops.c src/ops.h src/model.h | $(ASAN_OBJ_DIR)
 $(ASAN_OBJ_DIR)/render.o: src/render.c src/render.h src/ops.h src/model.h | $(ASAN_OBJ_DIR)
 	$(CC) $(SANITIZER_CFLAGS) -c $< -o $@
 
-$(ASAN_OBJ_DIR)/ui.o: src/ui.c src/ui.h src/render.h src/ops.h src/model.h | $(ASAN_OBJ_DIR)
+$(ASAN_OBJ_DIR)/ui.o: src/ui.c src/ui.h src/icon_font_data.h src/render.h src/ops.h src/model.h | $(ASAN_OBJ_DIR)
 	$(CC) $(SANITIZER_CFLAGS) $(FREETYPE_CFLAGS) -c $< -o $@
 
 $(TEST_BIN): tests/tests.c $(ASAN_CORE_OBJS) src/model.h src/formats.h src/ops.h src/render.h src/ui.h | $(ASAN_OBJ_DIR)

@@ -16,10 +16,10 @@ Runs natively on Wayland and X11 with HiDPI scaling, a fast cached software fram
   - `Thread` (default): zoom-scaled rounded thread capsules with 1px shading (`0.35`, `0.45`, `0.60 mm`)
   - `Blocks`: deduplicated cross-stitch chart squares with 1px cell gaps and backstitch contour overlay
   - `Line`: fast 1px technical stitch-path preview
-- **Compact split-layout interface:**
-  - Single-row `38 px` top bar with file/edit/view controls and `*` unsaved-changes indicator
-  - `76 px` left tool rail for editing tools, transforms, and selection actions
-  - Collapsible `268 px` right panel (`Tab`) with grid/thread/hoop properties and scrollable color block list (**Right-Click** on a color row toggles **Solo** visibility)
+- **Compact split-layout interface with embedded Lucide icons:**
+  - Single-row `38 px` top bar with square icon buttons (`Open`, `Merge`, `Save`, `SaveAs`, `Strip`, `Undo`, `Redo`, `View`, `Fit`, `Drop`, `Panel`) and `*` unsaved-changes indicator
+  - Narrow `46 px` left tool rail with unified two-tone icon buttons (`1x` and HiDPI `2x`, 49 pre-baked glyphs from an embedded Lucide v1.84.0 ISC font subset via FreeType2) and zero-alloc hover tooltips showing full names & shortcuts (mirrored in the status bar)
+  - Collapsible `268 px` right panel (`Tab`) with text parameter readouts, icon action/toggle rows, and a scrollable color block list with mini-icons (**Right-Click** on a color row toggles **Solo** visibility)
   - Live drag dimensions badge (in mm and crosses), bottom stitch simulator (`0–100%`), and unsaved-changes guard on `Open` / `Quit`
 - **Native system file dialogs:** `Open`, `Merge`, and `Save As` use SDL3 native file dialogs (XDG Desktop Portal on Linux), plus drag-and-drop and CLI loading
 - **Cross-stitch editing tools:**
@@ -103,7 +103,7 @@ embroidery-studio [design.jef]
 | `Elem` (`Sel Elem`) | Select connected element or drag box, move via mouse drag / arrows, recolor, or delete |
 | `SelX` (`Sel X`) | Select individual crosses or rectangular area, drag selected crosses, recolor, or delete |
 | `Draw` (`Draw X`) | Paint crosses using `Sampled` cell stitch clone or active synthetic profile (`1x..8x`, `Top`, `Style`, `Row`/`Zig`) |
-| `Strip` | Open repeating ornamental strip builder (`Insert`, `SaveAs`, `SaveJEF`) |
+| `Strip` | Open repeating ornamental strip builder (`Insert`, `SaveAs`) |
 | `Crop` / `Cut` | Keep only inside box (`Crop`) or cut out inside box (`Cut`) with live preview |
 | `SplV` / `SplH` | Split design into two valid `.jef` or `.pes` files along vertical or horizontal line |
 | `Clon` (`Clone`) | Copy boxed region into a movable grid-snapped fragment |

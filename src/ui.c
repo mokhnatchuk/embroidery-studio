@@ -1,5 +1,7 @@
 #include "ui.h"
 
+#include "icon_font_data.h"
+
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include <limits.h>
@@ -7,6 +9,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static_assert(
+    sizeof(lucide_icon_codepoints) / sizeof(lucide_icon_codepoints[0]) == UI_ICON_COUNT,
+    "Embedded Lucide codepoint table must match UI_ICON_COUNT"
+);
 
 constexpr int32_t COLOR_ROW_BTN_SIZE = 26;
 constexpr int32_t COLOR_ROW_BTN_GAP = 3;
@@ -571,18 +578,151 @@ cleanup:
     return succeeded;
 }
 
+static void free_ui_icon_atlas(UiIconAtlas *atlas) {
+    if (atlas == nullptr) {
+        return;
+    }
+    free(atlas->alpha_pixels);
+    *atlas = (UiIconAtlas){};
+}
+
+static bool bake_lucide_icon_atlas(
+    UiIconAtlas *atlas_out,
+    FT_Library library,
+    int32_t pixel_size
+) {
+    bool succeeded = false;
+    FT_Face face = nullptr;
+    uint8_t *alpha_pixels = nullptr;
+    int32_t clamped_size = pixel_size;
+    if (clamped_size < 10) {
+        clamped_size = 10;
+    }
+    if (clamped_size > 64) {
+        clamped_size = 64;
+    }
+    /* FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL without signed-shift macros. */
+    const FT_Int32 load_flags =
+        (FT_Int32)((1U << 2U) | (((uint32_t)FT_RENDER_MODE_NORMAL & 0xFU) << 16U));
+
+    if (atlas_out == nullptr || library == nullptr) {
+        goto cleanup;
+    }
+    if (FT_New_Memory_Face(
+            library,
+            lucide_icon_font_ttf,
+            (FT_Long)sizeof(lucide_icon_font_ttf),
+            0L,
+            &face
+        ) != 0 ||
+        face == nullptr) {
+        goto cleanup;
+    }
+    if (FT_Set_Pixel_Sizes(face, 0U, (FT_UInt)clamped_size) != 0) {
+        goto cleanup;
+    }
+
+    size_t total_alpha_bytes = 0U;
+    for (size_t icon_index = 1U; icon_index < UI_ICON_COUNT; icon_index += 1U) {
+        const uint32_t codepoint = lucide_icon_codepoints[icon_index];
+        if (codepoint == 0U || FT_Load_Char(face, (FT_ULong)codepoint, load_flags) != 0) {
+            continue;
+        }
+        const FT_Bitmap *bitmap = &face->glyph->bitmap;
+        if (bitmap->pixel_mode != FT_PIXEL_MODE_GRAY ||
+            bitmap->buffer == nullptr ||
+            bitmap->width == 0U ||
+            bitmap->rows == 0U) {
+            continue;
+        }
+        if (bitmap->width > UINT16_MAX || bitmap->rows > UINT16_MAX) {
+            goto cleanup;
+        }
+        size_t glyph_bytes = 0U;
+        if (ckd_mul(&glyph_bytes, (size_t)bitmap->width, (size_t)bitmap->rows) ||
+            ckd_add(&total_alpha_bytes, total_alpha_bytes, glyph_bytes)) {
+            goto cleanup;
+        }
+    }
+    if (total_alpha_bytes == 0U || total_alpha_bytes > (size_t)UINT32_MAX) {
+        goto cleanup;
+    }
+
+    alpha_pixels = (uint8_t *)calloc(total_alpha_bytes, 1U);
+    if (alpha_pixels == nullptr) {
+        goto cleanup;
+    }
+
+    UiIconAtlas baked = {};
+    baked.pixel_size = clamped_size;
+    size_t write_offset = 0U;
+
+    for (size_t icon_index = 1U; icon_index < UI_ICON_COUNT; icon_index += 1U) {
+        const uint32_t codepoint = lucide_icon_codepoints[icon_index];
+        if (codepoint == 0U || FT_Load_Char(face, (FT_ULong)codepoint, load_flags) != 0) {
+            continue;
+        }
+        const FT_GlyphSlot slot = face->glyph;
+        const FT_Bitmap *bitmap = &slot->bitmap;
+        if (bitmap->pixel_mode != FT_PIXEL_MODE_GRAY ||
+            bitmap->buffer == nullptr ||
+            bitmap->width == 0U ||
+            bitmap->rows == 0U) {
+            continue;
+        }
+        if (!copy_ft_bitmap_to_atlas(bitmap, alpha_pixels, total_alpha_bytes, write_offset)) {
+            goto cleanup;
+        }
+        baked.glyphs[icon_index] = (UiGlyphMetric){
+            .atlas_offset = (uint32_t)write_offset,
+            .width = (uint16_t)bitmap->width,
+            .height = (uint16_t)bitmap->rows,
+            .bitmap_left = clamp_to_int16((int32_t)slot->bitmap_left),
+            .bitmap_top = clamp_to_int16((int32_t)slot->bitmap_top),
+            .advance_x = clamp_to_int16(ft_fixed_26_6_to_px(slot->advance.x)),
+            .valid = 1U
+        };
+        write_offset += (size_t)bitmap->width * (size_t)bitmap->rows;
+    }
+
+    baked.alpha_pixels = alpha_pixels;
+    baked.alpha_byte_count = total_alpha_bytes;
+    free_ui_icon_atlas(atlas_out);
+    *atlas_out = baked;
+    alpha_pixels = nullptr;
+    succeeded = true;
+
+cleanup:
+    free(alpha_pixels);
+    if (face != nullptr) {
+        (void)FT_Done_Face(face);
+    }
+    return succeeded;
+}
+
+static void bake_embedded_lucide_icons(UiFont *font, FT_Library library, int32_t ui_pixel_size) {
+    if (font == nullptr || library == nullptr) {
+        return;
+    }
+    const int32_t clamped_ui = clamp_ui_font_pixel_size(ui_pixel_size);
+    const int32_t regular_px = (clamped_ui * 9 + 4) / 8;
+    const int32_t mini_px = (clamped_ui * 7 + 4) / 8;
+    (void)bake_lucide_icon_atlas(&font->icons_regular, library, regular_px);
+    (void)bake_lucide_icon_atlas(&font->icons_mini, library, mini_px);
+}
+
 bool init_ui_font_with_path(UiFont *font, const char *font_path, int32_t pixel_size) {
     bool loaded = false;
     FT_Library library = nullptr;
 
     init_ui_font_fallback_metrics(font, pixel_size);
-    if (font_path == nullptr || font_path[0] == '\0') {
-        goto cleanup;
-    }
     if (FT_Init_FreeType(&library) != 0 || library == nullptr) {
         goto cleanup;
     }
-    loaded = bake_freetype_face_into_font(font, library, font_path, pixel_size, false);
+    if (font_path != nullptr && font_path[0] != '\0') {
+        loaded = bake_freetype_face_into_font(font, library, font_path, pixel_size, false);
+    }
+    bake_embedded_lucide_icons(font, library, pixel_size);
 
 cleanup:
     if (library != nullptr) {
@@ -603,27 +743,27 @@ bool init_ui_font(UiFont *font, int32_t pixel_size) {
     const char *env_font_path = getenv("EMBROIDERY_FONT");
     if (env_font_path != nullptr && env_font_path[0] != '\0') {
         loaded = bake_freetype_face_into_font(font, library, env_font_path, pixel_size, false);
-        if (loaded) {
-            goto cleanup;
-        }
     }
 
-    constexpr size_t path_count = sizeof(system_ui_font_paths) / sizeof(system_ui_font_paths[0]);
-    for (size_t pass_index = 0U; pass_index < 2U; pass_index += 1U) {
-        const bool require_cyrillic = (pass_index == 0U);
-        for (size_t path_index = 0U; path_index < path_count; path_index += 1U) {
-            if (bake_freetype_face_into_font(
-                    font,
-                    library,
-                    system_ui_font_paths[path_index],
-                    pixel_size,
-                    require_cyrillic
-                )) {
-                loaded = true;
-                goto cleanup;
+    if (!loaded) {
+        constexpr size_t path_count = sizeof(system_ui_font_paths) / sizeof(system_ui_font_paths[0]);
+        for (size_t pass_index = 0U; pass_index < 2U && !loaded; pass_index += 1U) {
+            const bool require_cyrillic = (pass_index == 0U);
+            for (size_t path_index = 0U; path_index < path_count; path_index += 1U) {
+                if (bake_freetype_face_into_font(
+                        font,
+                        library,
+                        system_ui_font_paths[path_index],
+                        pixel_size,
+                        require_cyrillic
+                    )) {
+                    loaded = true;
+                    break;
+                }
             }
         }
     }
+    bake_embedded_lucide_icons(font, library, pixel_size);
 
 cleanup:
     if (library != nullptr) {
@@ -636,6 +776,8 @@ void free_ui_font(UiFont *font) {
     if (font == nullptr) {
         return;
     }
+    free_ui_icon_atlas(&font->icons_regular);
+    free_ui_icon_atlas(&font->icons_mini);
     free(font->alpha_pixels);
     *font = (UiFont){};
 }
@@ -935,6 +1077,72 @@ void draw_ui_text_centered(
     canvas->clip_max_y = saved_max_y;
 }
 
+void draw_ui_icon(
+    PixelCanvas *canvas,
+    const UiFont *font,
+    UiIconKind icon,
+    int32_t box_x,
+    int32_t box_y,
+    int32_t box_size,
+    uint32_t packed_color
+) {
+    if (canvas == nullptr || canvas->pixels == nullptr || font == nullptr ||
+        icon == UI_ICON_NONE || (size_t)icon >= UI_ICON_COUNT || box_size < 6) {
+        return;
+    }
+
+    const UiIconAtlas *atlas = &font->icons_regular;
+    if (font->icons_mini.alpha_pixels != nullptr &&
+        box_size <= font->icons_mini.pixel_size + 4) {
+        atlas = &font->icons_mini;
+    }
+    if (atlas->alpha_pixels == nullptr) {
+        return;
+    }
+
+    const UiGlyphMetric metric = atlas->glyphs[(size_t)icon];
+    if (metric.valid == 0U || metric.width == 0U || metric.height == 0U) {
+        return;
+    }
+
+    const int32_t saved_clip_min_x = canvas->clip_min_x;
+    const int32_t saved_clip_min_y = canvas->clip_min_y;
+    const int32_t saved_clip_max_x = canvas->clip_max_x;
+    const int32_t saved_clip_max_y = canvas->clip_max_y;
+
+    if (box_x > canvas->clip_min_x) {
+        canvas->clip_min_x = box_x;
+    }
+    if (box_y > canvas->clip_min_y) {
+        canvas->clip_min_y = box_y;
+    }
+    if (box_x + box_size < canvas->clip_max_x) {
+        canvas->clip_max_x = box_x + box_size;
+    }
+    if (box_y + box_size < canvas->clip_max_y) {
+        canvas->clip_max_y = box_y + box_size;
+    }
+
+    if (canvas->clip_min_x < canvas->clip_max_x && canvas->clip_min_y < canvas->clip_max_y) {
+        const int32_t draw_x = box_x + (box_size - (int32_t)metric.width) / 2;
+        const int32_t draw_y = box_y + (box_size - (int32_t)metric.height) / 2;
+        blit_glyph_alpha(
+            canvas,
+            atlas->alpha_pixels + metric.atlas_offset,
+            draw_x,
+            draw_y,
+            (int32_t)metric.width,
+            (int32_t)metric.height,
+            packed_color
+        );
+    }
+
+    canvas->clip_min_x = saved_clip_min_x;
+    canvas->clip_min_y = saved_clip_min_y;
+    canvas->clip_max_x = saved_clip_max_x;
+    canvas->clip_max_y = saved_clip_max_y;
+}
+
 void draw_ui_button(
     PixelCanvas *canvas,
     const UiFont *font,
@@ -944,44 +1152,105 @@ void draw_ui_button(
 ) {
     const bool is_hovered =
         !button->is_readout &&
+        !button->is_disabled &&
         point_is_in_box(mouse_x, mouse_y, button->left_x, button->top_y, button->width, button->height);
+    const bool use_accent = button->is_active || button->is_accent;
 
-    uint32_t background = pack_rgb_pixel(52U, 56U, 64U);
-    uint32_t border = pack_rgb_pixel(88U, 94U, 108U);
-    uint32_t text_color = pack_rgb_pixel(236U, 240U, 246U);
+    /* Minimalist two-tone palette: neutral base + single accent for active/selected controls. */
+    uint32_t background = pack_rgb_pixel(48U, 52U, 60U);
+    uint32_t border = pack_rgb_pixel(78U, 84U, 96U);
+    uint32_t text_color = pack_rgb_pixel(228U, 232U, 238U);
 
-    if (button->is_readout) {
-        background = pack_rgb_pixel(28U, 31U, 37U);
-        border = pack_rgb_pixel(66U, 72U, 84U);
-        text_color = pack_rgb_pixel(190U, 224U, 255U);
-    } else if (button->is_danger) {
-        background = pack_rgb_pixel(184U, 42U, 42U);
-        border = pack_rgb_pixel(252U, 148U, 148U);
-        text_color = pack_rgb_pixel(255U, 255U, 255U);
-    } else if (button->is_active) {
-        background = pack_rgb_pixel(38U, 108U, 196U);
-        border = pack_rgb_pixel(124U, 190U, 255U);
-        text_color = pack_rgb_pixel(255U, 255U, 255U);
-    } else if (button->is_accent) {
-        background = pack_rgb_pixel(38U, 126U, 72U);
-        border = pack_rgb_pixel(96U, 204U, 134U);
+    if (button->is_disabled) {
+        background = pack_rgb_pixel(38U, 41U, 48U);
+        border = pack_rgb_pixel(62U, 67U, 76U);
+        text_color = pack_rgb_pixel(128U, 136U, 148U);
+    } else if (button->is_readout) {
+        background = pack_rgb_pixel(30U, 33U, 40U);
+        border = pack_rgb_pixel(60U, 66U, 76U);
+        text_color = pack_rgb_pixel(214U, 224U, 238U);
+    } else if (use_accent) {
+        background = pack_rgb_pixel(46U, 108U, 188U);
+        border = pack_rgb_pixel(124U, 180U, 246U);
         text_color = pack_rgb_pixel(255U, 255U, 255U);
     }
     if (is_hovered) {
-        if (button->is_danger) {
-            background = pack_rgb_pixel(212U, 54U, 54U);
-        } else if (button->is_active) {
-            background = pack_rgb_pixel(52U, 126U, 218U);
-        } else if (button->is_accent) {
-            background = pack_rgb_pixel(48U, 148U, 86U);
+        if (use_accent) {
+            background = pack_rgb_pixel(58U, 124U, 208U);
+            border = pack_rgb_pixel(168U, 208U, 255U);
         } else {
-            background = pack_rgb_pixel(72U, 78U, 90U);
+            background = pack_rgb_pixel(64U, 70U, 82U);
+            border = pack_rgb_pixel(144U, 156U, 176U);
+            text_color = pack_rgb_pixel(246U, 248U, 252U);
         }
-        border = pack_rgb_pixel(210U, 224U, 242U);
     }
 
     draw_filled_rectangle(canvas, button->left_x, button->top_y, button->width, button->height, background);
     draw_rectangle_outline(canvas, button->left_x, button->top_y, button->width, button->height, border, 0);
+
+    if (button->icon != UI_ICON_NONE) {
+        int32_t min_dim = button->width;
+        if (button->height < min_dim) {
+            min_dim = button->height;
+        }
+        int32_t icon_box = min_dim - 4;
+        if (icon_box < 12) {
+            icon_box = 12;
+        }
+        if (button->icon_only || button->label[0] == '\0') {
+            const int32_t icon_x = button->left_x + (button->width - icon_box) / 2;
+            const int32_t icon_y = button->top_y + (button->height - icon_box) / 2;
+            draw_ui_icon(canvas, font, button->icon, icon_x, icon_y, icon_box, text_color);
+            return;
+        }
+        int32_t combo_icon_size = (min_dim * 64) / 100;
+        if (combo_icon_size < 14) {
+            combo_icon_size = 14;
+        }
+        if (combo_icon_size > min_dim - 4) {
+            combo_icon_size = min_dim - 4;
+        }
+        int32_t icon_gap = button->height / 7;
+        if (icon_gap < 3) {
+            icon_gap = 3;
+        }
+        const int32_t side_pad = icon_gap + 1;
+        const int32_t text_width_px = measure_ui_text_width(font, button->label);
+        const int32_t total_content_w = combo_icon_size + icon_gap + text_width_px;
+        int32_t icon_x = button->left_x + side_pad;
+        if (total_content_w <= button->width - 2 * side_pad) {
+            icon_x = button->left_x + (button->width - total_content_w) / 2;
+        }
+        const int32_t icon_y = button->top_y + (button->height - combo_icon_size) / 2;
+        draw_ui_icon(canvas, font, button->icon, icon_x, icon_y, combo_icon_size, text_color);
+
+        const int32_t text_left = icon_x + combo_icon_size + icon_gap;
+        const int32_t text_right = button->left_x + button->width - 3;
+        if (text_right > text_left) {
+            const int32_t saved_min_x = canvas->clip_min_x;
+            const int32_t saved_max_x = canvas->clip_max_x;
+            const int32_t saved_min_y = canvas->clip_min_y;
+            const int32_t saved_max_y = canvas->clip_max_y;
+            if (text_left > canvas->clip_min_x) {
+                canvas->clip_min_x = text_left;
+            }
+            if (text_right < canvas->clip_max_x) {
+                canvas->clip_max_x = text_right;
+            }
+            if (button->top_y + 1 > canvas->clip_min_y) {
+                canvas->clip_min_y = button->top_y + 1;
+            }
+            if (button->top_y + button->height - 1 < canvas->clip_max_y) {
+                canvas->clip_max_y = button->top_y + button->height - 1;
+            }
+            draw_ui_text_vcentered(canvas, font, text_left, button->top_y + 1, button->height - 2, button->label, text_color);
+            canvas->clip_min_x = saved_min_x;
+            canvas->clip_max_x = saved_max_x;
+            canvas->clip_min_y = saved_min_y;
+            canvas->clip_max_y = saved_max_y;
+        }
+        return;
+    }
 
     if (button->has_swatch) {
         int32_t swatch_pad = button->height / 6;
@@ -1434,22 +1703,36 @@ static void add_button_to_list(
     *button_count += 1U;
 }
 
-static void append_top_bar_button(
-    const EditorState *state,
+static void set_last_button_icon(
+    UiButton *buttons,
+    size_t button_count,
+    UiIconKind icon,
+    bool icon_only,
+    bool is_disabled
+) {
+    if (button_count == 0U) {
+        return;
+    }
+    UiButton *button = &buttons[button_count - 1U];
+    button->icon = icon;
+    button->icon_only = icon_only;
+    button->is_disabled = is_disabled;
+}
+
+static void append_top_bar_icon_button(
     EditorLayout *layout,
     int32_t *cursor_x,
     int32_t right_limit,
     int32_t button_y,
-    int32_t button_height,
-    int32_t horizontal_padding,
+    int32_t button_size,
     int32_t button_gap,
     uint8_t command_id,
-    const char *label,
+    UiIconKind icon,
     bool is_active,
-    bool is_accent
+    bool is_accent,
+    bool is_disabled
 ) {
-    const int32_t button_width = measure_ui_text_width(&state->ui_font, label) + horizontal_padding;
-    if (*cursor_x + button_width > right_limit) {
+    if (*cursor_x + button_size > right_limit) {
         return;
     }
     const RgbColor no_swatch = {};
@@ -1459,10 +1742,10 @@ static void append_top_bar_button(
         MAX_TOP_BUTTONS,
         *cursor_x,
         button_y,
-        button_width,
-        button_height,
+        button_size,
+        button_size,
         command_id,
-        label,
+        "",
         is_active,
         is_accent,
         false,
@@ -1470,7 +1753,13 @@ static void append_top_bar_button(
         false,
         no_swatch
     );
-    *cursor_x += button_width + button_gap;
+    if (layout->top_button_count > 0U) {
+        UiButton *added = &layout->top_buttons[layout->top_button_count - 1U];
+        added->icon = icon;
+        added->icon_only = true;
+        added->is_disabled = is_disabled;
+    }
+    *cursor_x += button_size + button_gap;
 }
 
 int32_t get_editor_color_row_height(const EditorState *state) {
@@ -1528,75 +1817,52 @@ EditorLayout compute_editor_layout(
     }
     layout.viewport = (UiRect){layout.left_rail.width, middle_top, viewport_width, middle_height};
 
-    /* Top bar: single scaled row with compact labels below 1200 logical px width. */
+    /* Top bar: minimalist icon-only square buttons + open filename badge. */
     const int32_t logical_width = (int32_t)llround((double)safe_width / ui_scale);
-    const bool compact_top = (logical_width < 1200);
-    const char *toggle_panel_label = ">>";
-    if (state->right_panel_collapsed) {
-        toggle_panel_label = "<<";
-    } else if (!compact_top) {
-        toggle_panel_label = "Panel";
-    }
-    int32_t top_btn_pad = scale_ui_px(ui_scale, 10);
-    if (state->ui_font.using_freetype) {
-        top_btn_pad = scale_ui_px(ui_scale, 16);
-    }
     const int32_t top_btn_h = scale_ui_px(ui_scale, 28);
     const int32_t top_btn_y = (top_bar_h - top_btn_h) / 2;
     const int32_t top_btn_gap = scale_ui_px(ui_scale, 4);
     const int32_t edge_pad = scale_ui_px(ui_scale, 6);
 
-    const int32_t panel_btn_width = measure_ui_text_width(&state->ui_font, toggle_panel_label) + top_btn_pad;
+    const int32_t panel_btn_width = top_btn_h;
     const int32_t panel_btn_x = safe_width - panel_btn_width - edge_pad;
     const int32_t left_limit = panel_btn_x - scale_ui_px(ui_scale, 8);
 
     int32_t cursor_x = edge_pad;
-    append_top_bar_button(state, &layout, &cursor_x, left_limit, top_btn_y, top_btn_h, top_btn_pad, top_btn_gap, COMMAND_OPEN_FILE_DIALOG, "Open", false, false);
-    if (compact_top) {
-        append_top_bar_button(state, &layout, &cursor_x, left_limit, top_btn_y, top_btn_h, top_btn_pad, top_btn_gap, COMMAND_MERGE_FILE_DIALOG, "Mrg", false, false);
-    } else {
-        append_top_bar_button(state, &layout, &cursor_x, left_limit, top_btn_y, top_btn_h, top_btn_pad, top_btn_gap, COMMAND_MERGE_FILE_DIALOG, "Merge", false, false);
-    }
-    append_top_bar_button(state, &layout, &cursor_x, left_limit, top_btn_y, top_btn_h, top_btn_pad, top_btn_gap, COMMAND_SAVE, "Save", false, true);
-    if (compact_top) {
-        append_top_bar_button(state, &layout, &cursor_x, left_limit, top_btn_y, top_btn_h, top_btn_pad, top_btn_gap, COMMAND_SAVE_AS_DIALOG, "As", false, false);
-        append_top_bar_button(state, &layout, &cursor_x, left_limit, top_btn_y, top_btn_h, top_btn_pad, top_btn_gap, COMMAND_OPEN_STRIP_MODAL, "Strp", state->strip_modal_open, false);
-    } else {
-        append_top_bar_button(state, &layout, &cursor_x, left_limit, top_btn_y, top_btn_h, top_btn_pad, top_btn_gap, COMMAND_SAVE_AS_DIALOG, "SaveAs", false, false);
-        append_top_bar_button(state, &layout, &cursor_x, left_limit, top_btn_y, top_btn_h, top_btn_pad, top_btn_gap, COMMAND_OPEN_STRIP_MODAL, "Strip", state->strip_modal_open, false);
-    }
-    append_top_bar_button(state, &layout, &cursor_x, left_limit, top_btn_y, top_btn_h, top_btn_pad, top_btn_gap, COMMAND_UNDO, "Undo", false, false);
-    append_top_bar_button(state, &layout, &cursor_x, left_limit, top_btn_y, top_btn_h, top_btn_pad, top_btn_gap, COMMAND_REDO, "Redo", false, false);
+    const int32_t top_group_gap = scale_ui_px(ui_scale, 6);
+    const bool undo_disabled = !history_can_undo(&state->history);
+    const bool redo_disabled = !history_can_redo(&state->history);
 
-    const char *view_label = "View:Thread";
-    if (compact_top) {
-        if (state->view_mode == VIEW_MODE_BLOCKS) {
-            view_label = "Blck";
-        } else if (state->view_mode == VIEW_MODE_LINE) {
-            view_label = "Line";
-        } else {
-            view_label = "Thrd";
-        }
-    } else if (state->view_mode == VIEW_MODE_BLOCKS) {
-        view_label = "View:Blocks";
+    append_top_bar_icon_button(&layout, &cursor_x, left_limit, top_btn_y, top_btn_h, top_btn_gap, COMMAND_OPEN_FILE_DIALOG, UI_ICON_OPEN, false, false, false);
+    append_top_bar_icon_button(&layout, &cursor_x, left_limit, top_btn_y, top_btn_h, top_btn_gap, COMMAND_MERGE_FILE_DIALOG, UI_ICON_MERGE, false, false, false);
+    append_top_bar_icon_button(&layout, &cursor_x, left_limit, top_btn_y, top_btn_h, top_btn_gap, COMMAND_SAVE, UI_ICON_SAVE, false, false, false);
+    append_top_bar_icon_button(&layout, &cursor_x, left_limit, top_btn_y, top_btn_h, top_btn_gap, COMMAND_SAVE_AS_DIALOG, UI_ICON_SAVE_AS, false, false, false);
+    cursor_x += top_group_gap;
+    append_top_bar_icon_button(&layout, &cursor_x, left_limit, top_btn_y, top_btn_h, top_btn_gap, COMMAND_OPEN_STRIP_MODAL, UI_ICON_STRIP, state->strip_modal_open, false, false);
+    cursor_x += top_group_gap;
+    append_top_bar_icon_button(&layout, &cursor_x, left_limit, top_btn_y, top_btn_h, top_btn_gap, COMMAND_UNDO, UI_ICON_UNDO, false, false, undo_disabled);
+    append_top_bar_icon_button(&layout, &cursor_x, left_limit, top_btn_y, top_btn_h, top_btn_gap, COMMAND_REDO, UI_ICON_REDO, false, false, redo_disabled);
+    cursor_x += top_group_gap;
+
+    UiIconKind view_icon = UI_ICON_VIEW_THREAD;
+    if (state->view_mode == VIEW_MODE_BLOCKS) {
+        view_icon = UI_ICON_VIEW_BLOCKS;
     } else if (state->view_mode == VIEW_MODE_LINE) {
-        view_label = "View:Line";
+        view_icon = UI_ICON_VIEW_LINE;
     }
-    append_top_bar_button(state, &layout, &cursor_x, left_limit, top_btn_y, top_btn_h, top_btn_pad, top_btn_gap, COMMAND_CYCLE_VIEW_MODE, view_label, false, false);
-    append_top_bar_button(state, &layout, &cursor_x, left_limit, top_btn_y, top_btn_h, top_btn_pad, top_btn_gap, COMMAND_FIT_VIEW, "Fit", false, false);
+    append_top_bar_icon_button(&layout, &cursor_x, left_limit, top_btn_y, top_btn_h, top_btn_gap, COMMAND_CYCLE_VIEW_MODE, view_icon, false, false, false);
+    append_top_bar_icon_button(&layout, &cursor_x, left_limit, top_btn_y, top_btn_h, top_btn_gap, COMMAND_FIT_VIEW, UI_ICON_FIT, false, false, false);
 
-    const char *drop_label = "Drop:Open";
-    if (compact_top) {
-        if (state->drop_merge_mode) {
-            drop_label = "DrpM";
-        } else {
-            drop_label = "DrpO";
-        }
-    } else if (state->drop_merge_mode) {
-        drop_label = "Drop:Merge";
+    UiIconKind drop_icon = UI_ICON_DROP_OPEN;
+    if (state->drop_merge_mode) {
+        drop_icon = UI_ICON_DROP_MERGE;
     }
-    append_top_bar_button(state, &layout, &cursor_x, left_limit, top_btn_y, top_btn_h, top_btn_pad, top_btn_gap, COMMAND_TOGGLE_DROP_MODE, drop_label, state->drop_merge_mode, false);
+    append_top_bar_icon_button(&layout, &cursor_x, left_limit, top_btn_y, top_btn_h, top_btn_gap, COMMAND_TOGGLE_DROP_MODE, drop_icon, state->drop_merge_mode, false, false);
 
+    UiIconKind panel_icon = UI_ICON_PANEL_CLOSE;
+    if (state->right_panel_collapsed) {
+        panel_icon = UI_ICON_PANEL_OPEN;
+    }
     add_button_to_list(
         layout.top_buttons,
         &layout.top_button_count,
@@ -1606,7 +1872,7 @@ EditorLayout compute_editor_layout(
         panel_btn_width,
         top_btn_h,
         COMMAND_TOGGLE_RIGHT_PANEL,
-        toggle_panel_label,
+        "",
         !state->right_panel_collapsed,
         false,
         false,
@@ -1614,37 +1880,39 @@ EditorLayout compute_editor_layout(
         false,
         no_swatch
     );
+    set_last_button_icon(layout.top_buttons, layout.top_button_count, panel_icon, true, false);
 
-    /* Left tool rail: 9 tools + 4 transforms + 2 selection actions. */
-    const int32_t rail_btn_x = scale_ui_px(ui_scale, 4);
+    /* Left tool rail: 9 tools + 4 transforms + 2 selection actions as compact square icon buttons. */
+    const int32_t rail_btn_x = scale_ui_px(ui_scale, 6);
     const int32_t rail_btn_w = left_rail_w - 2 * rail_btn_x;
-    const int32_t rail_btn_h = scale_ui_px(ui_scale, 32);
-    const int32_t rail_gap = scale_ui_px(ui_scale, 4);
-    const int32_t rail_group_gap = scale_ui_px(ui_scale, 8);
-    int32_t rail_y = middle_top + scale_ui_px(ui_scale, 6);
+    const int32_t rail_btn_h = rail_btn_w;
+    const int32_t rail_gap = scale_ui_px(ui_scale, 3);
+    const int32_t rail_group_gap = scale_ui_px(ui_scale, 7);
+    int32_t rail_y = middle_top + scale_ui_px(ui_scale, 5);
     const int32_t rail_bottom = middle_top + middle_height - scale_ui_px(ui_scale, 4);
+    const bool has_selection = (state->selected_segment_count > 0U);
 
     const struct {
-        const char *label;
+        UiIconKind icon;
         uint8_t cmd;
         bool active;
-        bool danger;
+        bool disabled;
     } rail_items[15] = {
-        {"Elem", COMMAND_TOOL_SELECT_ELEMENT, state->active_tool == TOOL_SELECT_ELEMENT, false},
-        {"SelX", COMMAND_TOOL_SELECT_CROSS, state->active_tool == TOOL_SELECT_CROSS, false},
-        {"Draw", COMMAND_TOOL_DRAW_CROSS, state->active_tool == TOOL_DRAW_CROSS, false},
-        {"Crop", COMMAND_TOOL_CROP, state->active_tool == TOOL_CROP_KEEP, false},
-        {"Cut", COMMAND_TOOL_CUT, state->active_tool == TOOL_CUT_OUT, false},
-        {"SplV", COMMAND_TOOL_SPLIT_V, state->active_tool == TOOL_SPLIT_VERTICAL, false},
-        {"SplH", COMMAND_TOOL_SPLIT_H, state->active_tool == TOOL_SPLIT_HORIZONTAL, false},
-        {"Clon", COMMAND_TOOL_CLONE, state->active_tool == TOOL_CLONE, false},
-        {"Pick", COMMAND_TOOL_PICK, state->active_tool == TOOL_PICK_COLOR, false},
-        {"Rot", COMMAND_ROTATE_90, false, false},
-        {"FlpX", COMMAND_FLIP_X, false, false},
-        {"FlpY", COMMAND_FLIP_Y, false, false},
-        {"Ctr", COMMAND_CENTER, false, false},
-        {"Rcol", COMMAND_RECOLOR_SELECTION, false, false},
-        {"Del", COMMAND_DELETE_SELECTION, false, state->selected_segment_count > 0U}
+        {UI_ICON_SELECT_ELEMENT, COMMAND_TOOL_SELECT_ELEMENT, state->active_tool == TOOL_SELECT_ELEMENT, false},
+        {UI_ICON_SELECT_CROSS, COMMAND_TOOL_SELECT_CROSS, state->active_tool == TOOL_SELECT_CROSS, false},
+        {UI_ICON_DRAW_CROSS, COMMAND_TOOL_DRAW_CROSS, state->active_tool == TOOL_DRAW_CROSS, false},
+        {UI_ICON_CROP, COMMAND_TOOL_CROP, state->active_tool == TOOL_CROP_KEEP, false},
+        {UI_ICON_CUT, COMMAND_TOOL_CUT, state->active_tool == TOOL_CUT_OUT, false},
+        {UI_ICON_SPLIT_V, COMMAND_TOOL_SPLIT_V, state->active_tool == TOOL_SPLIT_VERTICAL, false},
+        {UI_ICON_SPLIT_H, COMMAND_TOOL_SPLIT_H, state->active_tool == TOOL_SPLIT_HORIZONTAL, false},
+        {UI_ICON_CLONE, COMMAND_TOOL_CLONE, state->active_tool == TOOL_CLONE, false},
+        {UI_ICON_PICK, COMMAND_TOOL_PICK, state->active_tool == TOOL_PICK_COLOR, false},
+        {UI_ICON_ROTATE_90, COMMAND_ROTATE_90, false, false},
+        {UI_ICON_FLIP_X, COMMAND_FLIP_X, false, false},
+        {UI_ICON_FLIP_Y, COMMAND_FLIP_Y, false, false},
+        {UI_ICON_CENTER, COMMAND_CENTER, false, false},
+        {UI_ICON_RECOLOR, COMMAND_RECOLOR_SELECTION, false, !has_selection},
+        {UI_ICON_DELETE, COMMAND_DELETE_SELECTION, false, !has_selection}
     };
 
     for (size_t item_index = 0U; item_index < 15U; item_index += 1U) {
@@ -1663,18 +1931,25 @@ EditorLayout compute_editor_layout(
             rail_btn_w,
             rail_btn_h,
             rail_items[item_index].cmd,
-            rail_items[item_index].label,
+            "",
             rail_items[item_index].active,
             false,
-            rail_items[item_index].danger,
+            false,
             false,
             false,
             no_swatch
         );
+        set_last_button_icon(
+            layout.rail_buttons,
+            layout.rail_button_count,
+            rail_items[item_index].icon,
+            true,
+            rail_items[item_index].disabled
+        );
         rail_y += rail_btn_h + rail_gap;
     }
 
-    /* Right panel: compact Props rows + scrollable Colors list below. */
+    /* Right panel: clean text value rows + 2 balanced 4-icon action rows + scrollable Colors list. */
     if (layout.right_panel.width > 0) {
         const int32_t prop_pad = scale_ui_px(ui_scale, 8);
         const int32_t prop_gap = scale_ui_px(ui_scale, 4);
@@ -1686,23 +1961,25 @@ EditorLayout compute_editor_layout(
         char label_buf[32] = {};
 
         /* Row 1: Grid pitch (- / value / +) and passes (1x..8x). */
-        const int32_t r1_w1 = scale_ui_px(ui_scale, 42);
+        const int32_t r1_w1 = scale_ui_px(ui_scale, 36);
         const int32_t r1_w2 = scale_ui_px(ui_scale, 88);
-        const int32_t r1_w3 = scale_ui_px(ui_scale, 42);
+        const int32_t r1_w3 = scale_ui_px(ui_scale, 36);
         const int32_t r1_w4 = inner_w - (r1_w1 + r1_w2 + r1_w3 + 3 * prop_gap);
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x, prop_y, r1_w1, row_h, COMMAND_PITCH_DECREASE, "P-", false, false, false, false, false, no_swatch);
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x, prop_y, r1_w1, row_h, COMMAND_PITCH_DECREASE, "", false, false, false, false, false, no_swatch);
+        set_last_button_icon(layout.prop_buttons, layout.prop_button_count, UI_ICON_MINUS, true, false);
         (void)snprintf(label_buf, sizeof(label_buf), "%.1fmm", (double)state->grid.cross_pitch_units * 0.1);
         add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + r1_w1 + prop_gap, prop_y, r1_w2, row_h, COMMAND_NONE, label_buf, false, false, false, true, false, no_swatch);
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + r1_w1 + r1_w2 + 2 * prop_gap, prop_y, r1_w3, row_h, COMMAND_PITCH_INCREASE, "P+", false, false, false, false, false, no_swatch);
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + r1_w1 + r1_w2 + 2 * prop_gap, prop_y, r1_w3, row_h, COMMAND_PITCH_INCREASE, "", false, false, false, false, false, no_swatch);
+        set_last_button_icon(layout.prop_buttons, layout.prop_button_count, UI_ICON_ADD_COLOR, true, false);
         (void)snprintf(label_buf, sizeof(label_buf), "%dx", state->grid.cross_passes);
         add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + r1_w1 + r1_w2 + r1_w3 + 3 * prop_gap, prop_y, r1_w4, row_h, COMMAND_CYCLE_PASSES, label_buf, false, false, false, false, false, no_swatch);
         prop_y += row_step;
 
-        /* Row 2: Cross profile: top diagonal (\ or /), style or Sampled indicator, and Row/Zig route mode. */
+        /* Row 2: Cross profile values (Top:\, Edge/Center/Sampled) + pure Row/Zig route icon. */
         const bool is_sampled = state->grid.use_sampled_template && state->grid.sampled.valid;
-        const int32_t prof_w1 = scale_ui_px(ui_scale, 76);
-        const int32_t prof_w2 = scale_ui_px(ui_scale, 104);
-        const int32_t prof_w3 = inner_w - (prof_w1 + prof_w2 + 2 * prop_gap);
+        const int32_t prof_w1 = scale_ui_px(ui_scale, 78);
+        const int32_t prof_w3 = scale_ui_px(ui_scale, 40);
+        const int32_t prof_w2 = inner_w - (prof_w1 + prof_w3 + 2 * prop_gap);
         (void)snprintf(label_buf, sizeof(label_buf), "Top:%s", cross_top_diagonal_label(state->grid.top_diagonal));
         add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x, prop_y, prof_w1, row_h, COMMAND_TOGGLE_CROSS_TOP_DIAGONAL, label_buf, !is_sampled && state->grid.top_diagonal == CROSS_TOP_SLASH, false, false, false, false, no_swatch);
         const char *short_style_label = "Edge";
@@ -1713,59 +1990,61 @@ EditorLayout compute_editor_layout(
         } else if (state->grid.cross_style == CROSS_STYLE_LAYERED) {
             short_style_label = "Layer";
         }
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + prof_w1 + prop_gap, prop_y, prof_w2, row_h, COMMAND_CYCLE_CROSS_STYLE, short_style_label, !is_sampled && state->grid.cross_style != CROSS_STYLE_EDGE, is_sampled, false, false, false, no_swatch);
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + prof_w1 + prof_w2 + 2 * prop_gap, prop_y, prof_w3, row_h, COMMAND_TOGGLE_CROSS_ROUTE_MODE, cross_route_mode_label(state->grid.route_mode), !is_sampled && state->grid.route_mode == CROSS_ROUTE_ZIGZAG, false, false, false, false, no_swatch);
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + prof_w1 + prop_gap, prop_y, prof_w2, row_h, COMMAND_CYCLE_CROSS_STYLE, short_style_label, is_sampled || state->grid.cross_style != CROSS_STYLE_EDGE, false, false, false, false, no_swatch);
+        UiIconKind route_icon = UI_ICON_ROUTE_ROW;
+        if (state->grid.route_mode == CROSS_ROUTE_ZIGZAG) {
+            route_icon = UI_ICON_ROUTE_ZIG;
+        }
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + prof_w1 + prof_w2 + 2 * prop_gap, prop_y, prof_w3, row_h, COMMAND_TOGGLE_CROSS_ROUTE_MODE, "", !is_sampled && state->grid.route_mode == CROSS_ROUTE_ZIGZAG, false, false, false, false, no_swatch);
+        set_last_button_icon(layout.prop_buttons, layout.prop_button_count, route_icon, true, false);
         prop_y += row_step;
 
-        /* Row 2: Thread thickness, Hoop preset, Rotate hoop. */
-        const bool out_of_hoop =
-            design_exceeds_hoop(&state->design, state->hoop_preset_index, state->hoop_rotated);
+        /* Row 3: Thread thickness, Hoop preset, and pure Rotate Hoop icon. */
         size_t safe_thk = state->thread_thickness_index;
         if (safe_thk >= THREAD_THICKNESS_PRESET_COUNT) {
             safe_thk = 1U;
         }
-        const int32_t r2_w1 = scale_ui_px(ui_scale, 106);
-        const int32_t r2_w2 = scale_ui_px(ui_scale, 106);
-        const int32_t r2_w3 = inner_w - (r2_w1 + r2_w2 + 2 * prop_gap);
-        (void)snprintf(label_buf, sizeof(label_buf), "Thk.%.0f", thread_thickness_units[safe_thk] * 10.0);
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x, prop_y, r2_w1, row_h, COMMAND_CYCLE_THREAD_THICKNESS, label_buf, false, false, false, false, false, no_swatch);
         size_t safe_hoop = state->hoop_preset_index;
         if (safe_hoop >= HOOP_PRESET_COUNT) {
             safe_hoop = 0U;
         }
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + r2_w1 + prop_gap, prop_y, r2_w2, row_h, COMMAND_CYCLE_HOOP, standard_hoop_presets[safe_hoop].label, safe_hoop != 0U && !out_of_hoop, false, out_of_hoop, false, false, no_swatch);
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + r2_w1 + r2_w2 + 2 * prop_gap, prop_y, r2_w3, row_h, COMMAND_ROTATE_HOOP, "R", state->hoop_rotated, false, false, false, false, no_swatch);
+        const int32_t r2_w1 = scale_ui_px(ui_scale, 94);
+        const int32_t r2_w3 = scale_ui_px(ui_scale, 40);
+        const int32_t r2_w2 = inner_w - (r2_w1 + r2_w3 + 2 * prop_gap);
+        (void)snprintf(label_buf, sizeof(label_buf), "Thk.%.0f", thread_thickness_units[safe_thk] * 10.0);
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x, prop_y, r2_w1, row_h, COMMAND_CYCLE_THREAD_THICKNESS, label_buf, false, false, false, false, false, no_swatch);
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + r2_w1 + prop_gap, prop_y, r2_w2, row_h, COMMAND_CYCLE_HOOP, standard_hoop_presets[safe_hoop].label, safe_hoop != 0U, false, false, false, false, no_swatch);
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + r2_w1 + r2_w2 + 2 * prop_gap, prop_y, r2_w3, row_h, COMMAND_ROTATE_HOOP, "", state->hoop_rotated, false, false, false, false, no_swatch);
+        set_last_button_icon(layout.prop_buttons, layout.prop_button_count, UI_ICON_ROTATE_HOOP, true, false);
         prop_y += row_step;
 
-        /* Row 3: Proportional Scale modal and one-click Fit to Hoop. */
-        const int32_t scale_w1 = (inner_w - prop_gap) / 2;
-        const int32_t scale_w2 = inner_w - prop_gap - scale_w1;
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x, prop_y, scale_w1, row_h, COMMAND_OPEN_SCALE_MODAL, "Scale", state->scale_modal_open, false, false, false, false, no_swatch);
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + scale_w1 + prop_gap, prop_y, scale_w2, row_h, COMMAND_FIT_TO_HOOP, "FitHoop", false, safe_hoop != 0U && !out_of_hoop, out_of_hoop, false, false, no_swatch);
+        /* Row 4: 4 uniform pure icon actions/toggles (Scale, FitHoop, Grid, Jumps). */
+        const int32_t q_w = (inner_w - 3 * prop_gap) / 4;
+        const int32_t q_w_last = inner_w - 3 * (q_w + prop_gap);
+        const int32_t q_x0 = prop_x;
+        const int32_t q_x1 = q_x0 + q_w + prop_gap;
+        const int32_t q_x2 = q_x1 + q_w + prop_gap;
+        const int32_t q_x3 = q_x2 + q_w + prop_gap;
+
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, q_x0, prop_y, q_w, row_h, COMMAND_OPEN_SCALE_MODAL, "", state->scale_modal_open, false, false, false, false, no_swatch);
+        set_last_button_icon(layout.prop_buttons, layout.prop_button_count, UI_ICON_SCALE, true, false);
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, q_x1, prop_y, q_w, row_h, COMMAND_FIT_TO_HOOP, "", false, false, false, false, false, no_swatch);
+        set_last_button_icon(layout.prop_buttons, layout.prop_button_count, UI_ICON_FIT_HOOP, true, false);
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, q_x2, prop_y, q_w, row_h, COMMAND_TOGGLE_GRID, "", state->show_grid, false, false, false, false, no_swatch);
+        set_last_button_icon(layout.prop_buttons, layout.prop_button_count, UI_ICON_GRID, true, false);
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, q_x3, prop_y, q_w_last, row_h, COMMAND_TOGGLE_JUMPS, "", state->show_jumps, false, false, false, false, no_swatch);
+        set_last_button_icon(layout.prop_buttons, layout.prop_button_count, UI_ICON_JUMPS, true, false);
         prop_y += row_step;
 
-        /* Row 4: Grid / Jumps / Locks toggles. */
-        const int32_t r3_w1 = (inner_w - 2 * prop_gap) / 3;
-        const int32_t r3_w2 = r3_w1;
-        const int32_t r3_w3 = inner_w - (r3_w1 + r3_w2 + 2 * prop_gap);
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x, prop_y, r3_w1, row_h, COMMAND_TOGGLE_GRID, "Grid", state->show_grid, false, false, false, false, no_swatch);
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + r3_w1 + prop_gap, prop_y, r3_w2, row_h, COMMAND_TOGGLE_JUMPS, "Jump", state->show_jumps, false, false, false, false, no_swatch);
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + r3_w1 + r3_w2 + 2 * prop_gap, prop_y, r3_w3, row_h, COMMAND_TOGGLE_LOCKS, "Lock", state->show_locks, false, false, false, false, no_swatch);
-        prop_y += row_step;
-
-        /* Row 6: + Color and Merge Colors. */
-        const int32_t r4_w1 = (inner_w - prop_gap) / 2;
-        const int32_t r4_w2 = inner_w - prop_gap - r4_w1;
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x, prop_y, r4_w1, row_h, COMMAND_ADD_COLOR_BLOCK, "+Color", false, true, false, false, false, no_swatch);
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + r4_w1 + prop_gap, prop_y, r4_w2, row_h, COMMAND_MERGE_COLORS, "MrgCol", false, false, false, false, false, no_swatch);
-        prop_y += row_step;
-
-        /* Row 7: Danish cross-stitch route optimization (selected area or whole design). */
-        const char *opt_label = "Optimize Route";
-        if (state->selected_segment_count > 0U) {
-            opt_label = "Opt Route (Sel)";
-        }
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x, prop_y, inner_w, row_h, COMMAND_OPTIMIZE_CROSS_ROUTE, opt_label, false, state->selected_segment_count > 0U, false, false, false, no_swatch);
+        /* Row 5: 4 uniform pure icon actions/toggles (Locks, Optimize Route, +Color, Merge Colors). */
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, q_x0, prop_y, q_w, row_h, COMMAND_TOGGLE_LOCKS, "", state->show_locks, false, false, false, false, no_swatch);
+        set_last_button_icon(layout.prop_buttons, layout.prop_button_count, UI_ICON_LOCK, true, false);
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, q_x1, prop_y, q_w, row_h, COMMAND_OPTIMIZE_CROSS_ROUTE, "", state->selected_segment_count > 0U, false, false, false, false, no_swatch);
+        set_last_button_icon(layout.prop_buttons, layout.prop_button_count, UI_ICON_OPTIMIZE_ROUTE, true, false);
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, q_x2, prop_y, q_w, row_h, COMMAND_ADD_COLOR_BLOCK, "", false, false, false, false, false, no_swatch);
+        set_last_button_icon(layout.prop_buttons, layout.prop_button_count, UI_ICON_ADD_COLOR, true, false);
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, q_x3, prop_y, q_w_last, row_h, COMMAND_MERGE_COLORS, "", false, false, false, false, false, no_swatch);
+        set_last_button_icon(layout.prop_buttons, layout.prop_button_count, UI_ICON_MERGE_COLORS, true, false);
         prop_y += row_step + scale_ui_px(ui_scale, 4);
 
         const int32_t list_pad = scale_ui_px(ui_scale, 6);
@@ -2182,25 +2461,35 @@ StripModalLayout compute_strip_modal_layout(
     add_button_to_list(layout.buttons, &layout.button_count, MAX_STRIP_BUTTONS, cursor_x, row_two_y, scale_ui_px(ui_scale, 120), btn_h, STRIP_CMD_PICK_COLOR, value_text, false, false, false, false, true, janome_palette[active_color]);
     cursor_x += scale_ui_px(ui_scale, 126);
 
-    add_button_to_list(layout.buttons, &layout.button_count, MAX_STRIP_BUTTONS, cursor_x, row_two_y, scale_ui_px(ui_scale, 82), btn_h, STRIP_CMD_CLEAR, "Clear", false, false, false, false, false, no_swatch);
-    cursor_x += scale_ui_px(ui_scale, 88);
-    add_button_to_list(layout.buttons, &layout.button_count, MAX_STRIP_BUTTONS, cursor_x, row_two_y, scale_ui_px(ui_scale, 68), btn_h, STRIP_CMD_MIRROR_X, "MirX", false, false, false, false, false, no_swatch);
-    cursor_x += scale_ui_px(ui_scale, 74);
-    add_button_to_list(layout.buttons, &layout.button_count, MAX_STRIP_BUTTONS, cursor_x, row_two_y, scale_ui_px(ui_scale, 68), btn_h, STRIP_CMD_MIRROR_Y, "MirY", false, false, false, false, false, no_swatch);
-    cursor_x += scale_ui_px(ui_scale, 74);
-    add_button_to_list(layout.buttons, &layout.button_count, MAX_STRIP_BUTTONS, cursor_x, row_two_y, scale_ui_px(ui_scale, 68), btn_h, STRIP_CMD_UNDO, "Undo", false, false, false, false, false, no_swatch);
+    const int32_t strip_icon_gap = scale_ui_px(ui_scale, 6);
+    add_button_to_list(layout.buttons, &layout.button_count, MAX_STRIP_BUTTONS, cursor_x, row_two_y, btn_h, btn_h, STRIP_CMD_CLEAR, "", false, false, false, false, false, no_swatch);
+    set_last_button_icon(layout.buttons, layout.button_count, UI_ICON_DELETE, true, false);
+    cursor_x += btn_h + strip_icon_gap;
+    add_button_to_list(layout.buttons, &layout.button_count, MAX_STRIP_BUTTONS, cursor_x, row_two_y, btn_h, btn_h, STRIP_CMD_MIRROR_X, "", false, false, false, false, false, no_swatch);
+    set_last_button_icon(layout.buttons, layout.button_count, UI_ICON_FLIP_X, true, false);
+    cursor_x += btn_h + strip_icon_gap;
+    add_button_to_list(layout.buttons, &layout.button_count, MAX_STRIP_BUTTONS, cursor_x, row_two_y, btn_h, btn_h, STRIP_CMD_MIRROR_Y, "", false, false, false, false, false, no_swatch);
+    set_last_button_icon(layout.buttons, layout.button_count, UI_ICON_FLIP_Y, true, false);
+    cursor_x += btn_h + strip_icon_gap;
+    add_button_to_list(layout.buttons, &layout.button_count, MAX_STRIP_BUTTONS, cursor_x, row_two_y, btn_h, btn_h, STRIP_CMD_UNDO, "", false, false, false, false, false, no_swatch);
+    set_last_button_icon(layout.buttons, layout.button_count, UI_ICON_UNDO, true, state->strip_history.state_count == 0U);
 
     const int32_t footer_btn_h = scale_ui_px(ui_scale, 30);
     const int32_t footer_y = layout.modal_top + layout.modal_height - scale_ui_px(ui_scale, 40);
-    const int32_t close_x = layout.modal_left + layout.modal_width - scale_ui_px(ui_scale, 96);
-    const int32_t save_jef_x = close_x - scale_ui_px(ui_scale, 130);
-    const int32_t save_as_x = save_jef_x - scale_ui_px(ui_scale, 114);
-    const int32_t insert_x = save_as_x - scale_ui_px(ui_scale, 104);
+    const int32_t footer_gap = scale_ui_px(ui_scale, 8);
+    const int32_t close_w = scale_ui_px(ui_scale, 102);
+    const int32_t save_as_w = scale_ui_px(ui_scale, 118);
+    const int32_t insert_w = scale_ui_px(ui_scale, 108);
+    const int32_t close_x = layout.modal_left + layout.modal_width - pad_12 - close_w;
+    const int32_t save_as_x = close_x - footer_gap - save_as_w;
+    const int32_t insert_x = save_as_x - footer_gap - insert_w;
 
-    add_button_to_list(layout.buttons, &layout.button_count, MAX_STRIP_BUTTONS, insert_x, footer_y, scale_ui_px(ui_scale, 98), footer_btn_h, STRIP_CMD_INSERT, "Insert", false, true, false, false, false, no_swatch);
-    add_button_to_list(layout.buttons, &layout.button_count, MAX_STRIP_BUTTONS, save_as_x, footer_y, scale_ui_px(ui_scale, 108), footer_btn_h, STRIP_CMD_SAVE_AS, "SaveAs", false, false, false, false, false, no_swatch);
-    add_button_to_list(layout.buttons, &layout.button_count, MAX_STRIP_BUTTONS, save_jef_x, footer_y, scale_ui_px(ui_scale, 124), footer_btn_h, STRIP_CMD_SAVE_JEF, "SaveJEF", false, false, false, false, false, no_swatch);
-    add_button_to_list(layout.buttons, &layout.button_count, MAX_STRIP_BUTTONS, close_x, footer_y, scale_ui_px(ui_scale, 84), footer_btn_h, STRIP_CMD_CLOSE, "Close", false, false, false, false, false, no_swatch);
+    add_button_to_list(layout.buttons, &layout.button_count, MAX_STRIP_BUTTONS, insert_x, footer_y, insert_w, footer_btn_h, STRIP_CMD_INSERT, "Insert", false, true, false, false, false, no_swatch);
+    set_last_button_icon(layout.buttons, layout.button_count, UI_ICON_CHECK, false, false);
+    add_button_to_list(layout.buttons, &layout.button_count, MAX_STRIP_BUTTONS, save_as_x, footer_y, save_as_w, footer_btn_h, STRIP_CMD_SAVE_AS, "SaveAs", false, false, false, false, false, no_swatch);
+    set_last_button_icon(layout.buttons, layout.button_count, UI_ICON_SAVE_AS, false, false);
+    add_button_to_list(layout.buttons, &layout.button_count, MAX_STRIP_BUTTONS, close_x, footer_y, close_w, footer_btn_h, STRIP_CMD_CLOSE, "Close", false, false, false, false, false, no_swatch);
+    set_last_button_icon(layout.buttons, layout.button_count, UI_ICON_CROSS_CLOSE, false, false);
 
     const int32_t panes_top = row_two_y + scale_ui_px(ui_scale, 38);
     const int32_t panes_height = footer_y - panes_top - pad_12;
@@ -2382,6 +2671,7 @@ static uint8_t hit_test_button_array(
     for (size_t button_index = 0U; button_index < count; button_index += 1U) {
         const UiButton *button = &buttons[button_index];
         if (!button->is_readout &&
+            !button->is_disabled &&
             point_is_in_box(mouse_x, mouse_y, button->left_x, button->top_y, button->width, button->height)) {
             return button->command_id;
         }
@@ -2750,7 +3040,13 @@ static void render_right_panel(PixelCanvas *canvas, const EditorState *state, co
         return;
     }
 
-    static const char *const row_symbols[5] = {"V", "^", "v", "C", "X"};
+    static const UiIconKind row_icons[5] = {
+        UI_ICON_EYE_OPEN,
+        UI_ICON_ARROW_UP,
+        UI_ICON_ARROW_DOWN,
+        UI_ICON_SWATCH_EDIT,
+        UI_ICON_CROSS_CLOSE
+    };
     const int32_t buttons_total_w = 5 * btn_size + 4 * btn_gap;
     const int32_t buttons_start_x = list_rect.x + list_rect.width - pad_4 - buttons_total_w;
     const int32_t scroll_offset = effective_color_scroll_offset(state, layout);
@@ -2807,6 +3103,10 @@ static void render_right_panel(PixelCanvas *canvas, const EditorState *state, co
         canvas->clip_max_x = saved_clip_max_x;
 
         const int32_t button_y = row_y + (row_height - btn_size) / 2;
+        int32_t mini_icon_box = btn_size - 4;
+        if (mini_icon_box < 12) {
+            mini_icon_box = 12;
+        }
         for (int32_t action_index = 0; action_index < 5; action_index += 1) {
             const int32_t button_x = buttons_start_x + action_index * (btn_size + btn_gap);
             const bool hovered = point_is_in_box(
@@ -2817,27 +3117,26 @@ static void render_right_panel(PixelCanvas *canvas, const EditorState *state, co
                 btn_size,
                 btn_size
             );
-            uint32_t button_background = pack_rgb_pixel(60U, 65U, 75U);
-            uint32_t text_color = pack_rgb_pixel(234U, 238U, 244U);
-            const char *symbol = row_symbols[action_index];
-            if (action_index == 0) {
-                if (block.enabled) {
-                    button_background = pack_rgb_pixel(42U, 118U, 72U);
-                } else {
-                    button_background = pack_rgb_pixel(46U, 48U, 54U);
-                    symbol = "-";
-                    text_color = pack_rgb_pixel(140U, 144U, 152U);
-                }
-            } else if (action_index == 4) {
-                button_background = pack_rgb_pixel(132U, 48U, 48U);
+            uint32_t button_background = pack_rgb_pixel(52U, 56U, 65U);
+            uint32_t button_border = pack_rgb_pixel(82U, 88U, 100U);
+            uint32_t icon_color = pack_rgb_pixel(224U, 228U, 236U);
+            UiIconKind icon_kind = row_icons[action_index];
+            if (action_index == 0 && !block.enabled) {
+                button_background = pack_rgb_pixel(40U, 43U, 50U);
+                button_border = pack_rgb_pixel(64U, 69U, 78U);
+                icon_kind = UI_ICON_EYE_CLOSED;
+                icon_color = pack_rgb_pixel(128U, 136U, 148U);
             }
             if (hovered) {
-                button_background = pack_rgb_pixel(88U, 102U, 124U);
+                button_background = pack_rgb_pixel(68U, 74U, 86U);
+                button_border = pack_rgb_pixel(144U, 156U, 176U);
+                icon_color = pack_rgb_pixel(246U, 248U, 252U);
             }
             draw_filled_rectangle(canvas, button_x, button_y, btn_size, btn_size, button_background);
-            draw_rectangle_outline(canvas, button_x, button_y, btn_size, btn_size, pack_rgb_pixel(106U, 114U, 128U), 0);
-            const UiRect sym_rect = {button_x, button_y, btn_size, btn_size};
-            draw_ui_text_centered(canvas, &state->ui_font, sym_rect, symbol, text_color);
+            draw_rectangle_outline(canvas, button_x, button_y, btn_size, btn_size, button_border, 0);
+            const int32_t icon_x = button_x + (btn_size - mini_icon_box) / 2;
+            const int32_t icon_y = button_y + (btn_size - mini_icon_box) / 2;
+            draw_ui_icon(canvas, &state->ui_font, icon_kind, icon_x, icon_y, mini_icon_box, icon_color);
         }
     }
 
@@ -2848,7 +3147,8 @@ static void render_bottom_bar(
     PixelCanvas *canvas,
     const EditorState *state,
     const EditorLayout *layout,
-    DesignStats stats
+    DesignStats stats,
+    const char *tooltip_status_hint
 ) {
     const double ui_scale = effective_ui_scale(state);
     const UiRect bar = layout->bottom_bar;
@@ -2958,8 +3258,439 @@ static void render_bottom_bar(
 
     canvas->clip_min_x = pad_8;
     canvas->clip_max_x = status_max_x;
-    draw_ui_text_vcentered(canvas, &state->ui_font, pad_8, row2_y, row2_h, state->status_message, pack_rgb_pixel(154U, 214U, 255U));
+    const char *bottom_status = state->status_message;
+    uint32_t bottom_status_color = pack_rgb_pixel(154U, 214U, 255U);
+    if (tooltip_status_hint != nullptr && tooltip_status_hint[0] != '\0') {
+        bottom_status = tooltip_status_hint;
+        bottom_status_color = pack_rgb_pixel(224U, 238U, 255U);
+    }
+    draw_ui_text_vcentered(canvas, &state->ui_font, pad_8, row2_y, row2_h, bottom_status, bottom_status_color);
     reset_canvas_clip(canvas);
+}
+
+static bool lookup_command_tooltip(
+    const EditorState *state,
+    uint8_t command_id,
+    const char **title_out,
+    const char **hint_out
+) {
+    switch (command_id) {
+        case COMMAND_TOOL_SELECT_ELEMENT:
+            *title_out = "Select Element (1)";
+            *hint_out = "Select Element (1): click or drag connected element, marquee-select area";
+            return true;
+        case COMMAND_TOOL_SELECT_CROSS:
+            *title_out = "Select Cross (2)";
+            *hint_out = "Select Cross (2): click single crosses or drag area, arrows/drag to move";
+            return true;
+        case COMMAND_TOOL_DRAW_CROSS:
+            *title_out = "Draw Cross (3)";
+            *hint_out = "Draw Cross (3): paint crosses on grid (right-click erases)";
+            return true;
+        case COMMAND_TOOL_CROP:
+            *title_out = "Crop Keep (4)";
+            *hint_out = "Crop Keep (4): draw box to keep inside (Enter to apply)";
+            return true;
+        case COMMAND_TOOL_CUT:
+            *title_out = "Cut Out (5)";
+            *hint_out = "Cut Out (5): draw box to remove inside (Enter to apply)";
+            return true;
+        case COMMAND_TOOL_SPLIT_V:
+            *title_out = "Split Vertical (6)";
+            *hint_out = "Split Vertical (6): split design into left/right files";
+            return true;
+        case COMMAND_TOOL_SPLIT_H:
+            *title_out = "Split Horizontal (7)";
+            *hint_out = "Split Horizontal (7): split design into top/bottom files";
+            return true;
+        case COMMAND_TOOL_CLONE:
+            *title_out = "Clone Region (8)";
+            *hint_out = "Clone Region (8): copy boxed area into a movable stamp";
+            return true;
+        case COMMAND_TOOL_PICK:
+            *title_out = "Pick Color & Style (9)";
+            *hint_out = "Pick Color & Style (9): copy thread color, cross profile & Sampled stitch";
+            return true;
+        case COMMAND_ROTATE_90:
+            *title_out = "Rotate 90 deg (R)";
+            *hint_out = "Rotate 90 deg (R): rotate design 90 degrees clockwise";
+            return true;
+        case COMMAND_FLIP_X:
+            *title_out = "Flip Horizontal (H)";
+            *hint_out = "Flip Horizontal (H): mirror design horizontally";
+            return true;
+        case COMMAND_FLIP_Y:
+            *title_out = "Flip Vertical (V)";
+            *hint_out = "Flip Vertical (V): mirror design vertically";
+            return true;
+        case COMMAND_CENTER:
+            *title_out = "Center Design (C)";
+            *hint_out = "Center Design (C): center design at hoop origin (0, 0)";
+            return true;
+        case COMMAND_RECOLOR_SELECTION:
+            *title_out = "Recolor Selection";
+            *hint_out = "Recolor Selection: assign a new thread color to selected stitches";
+            return true;
+        case COMMAND_DELETE_SELECTION:
+            *title_out = "Delete Selection (Del)";
+            *hint_out = "Delete Selection (Del): remove selected stitches with tie-off locks";
+            return true;
+        case COMMAND_OPEN_FILE_DIALOG:
+            *title_out = "Open File (Ctrl+O)";
+            *hint_out = "Open File (Ctrl+O): load .jef, .jef+, .pes, .pec, or .dst design";
+            return true;
+        case COMMAND_MERGE_FILE_DIALOG:
+            *title_out = "Merge File (Ctrl+M)";
+            *hint_out = "Merge File (Ctrl+M): import another design as a movable fragment";
+            return true;
+        case COMMAND_SAVE:
+            *title_out = "Save (Ctrl+S)";
+            *hint_out = "Save (Ctrl+S): save current .jef or .pes design safely";
+            return true;
+        case COMMAND_SAVE_AS_DIALOG:
+            *title_out = "Save As (Ctrl+Shift+S)";
+            *hint_out = "Save As (Ctrl+Shift+S): export design as Janome .jef or Brother .pes";
+            return true;
+        case COMMAND_OPEN_STRIP_MODAL:
+            *title_out = "Strip Designer";
+            *hint_out = "Strip Designer: create repeating ornamental cross-stitch borders";
+            return true;
+        case COMMAND_UNDO:
+            *title_out = "Undo (Ctrl+Z)";
+            *hint_out = "Undo (Ctrl+Z): revert last editing action";
+            return true;
+        case COMMAND_REDO:
+            *title_out = "Redo (Ctrl+Y)";
+            *hint_out = "Redo (Ctrl+Y): reapply undone editing action";
+            return true;
+        case COMMAND_FIT_VIEW:
+            *title_out = "Fit View (F)";
+            *hint_out = "Fit View (F): zoom camera to fit entire design";
+            return true;
+        case COMMAND_CYCLE_VIEW_MODE:
+            if (state != nullptr && state->view_mode == VIEW_MODE_BLOCKS) {
+                *title_out = "View: Blocks (T)";
+            } else if (state != nullptr && state->view_mode == VIEW_MODE_LINE) {
+                *title_out = "View: Line (T)";
+            } else {
+                *title_out = "View: Thread (T)";
+            }
+            *hint_out = "View Mode (T): cycle Thread, Blocks, and Line stitch preview";
+            return true;
+        case COMMAND_TOGGLE_DROP_MODE:
+            if (state != nullptr && state->drop_merge_mode) {
+                *title_out = "Drop: Merge Fragment";
+            } else {
+                *title_out = "Drop: Open File";
+            }
+            *hint_out = "Drop Mode: toggle whether drag-and-drop opens or merges files";
+            return true;
+        case COMMAND_TOGGLE_RIGHT_PANEL:
+            if (state != nullptr && state->right_panel_collapsed) {
+                *title_out = "Show Right Panel (Tab)";
+            } else {
+                *title_out = "Hide Right Panel (Tab)";
+            }
+            *hint_out = "Toggle Right Panel (Tab): show or collapse properties & colors panel";
+            return true;
+        case COMMAND_TOGGLE_CROSS_ROUTE_MODE:
+            if (state != nullptr && state->grid.route_mode == CROSS_ROUTE_ZIGZAG) {
+                *title_out = "Route: Zigzag (Z)";
+            } else {
+                *title_out = "Route: Row Danish (Z)";
+            }
+            *hint_out = "Cross Route Mode (Z): switch between Row (Danish) and Zig (/\\/\\) routing";
+            return true;
+        case COMMAND_ROTATE_HOOP:
+            *title_out = "Rotate Hoop";
+            *hint_out = "Rotate Hoop: rotate active hoop frame 90 degrees";
+            return true;
+        case COMMAND_OPEN_SCALE_MODAL:
+            *title_out = "Scale Design (S)";
+            *hint_out = "Scale Design (S): proportional resize by % or mm with stitch safety";
+            return true;
+        case COMMAND_FIT_TO_HOOP:
+            *title_out = "Fit to Hoop (Shift+F)";
+            *hint_out = "Fit to Hoop (Shift+F): scale and center design inside hoop with 5 mm margin";
+            return true;
+        case COMMAND_TOGGLE_GRID:
+            *title_out = "Toggle Grid (G)";
+            *hint_out = "Toggle Grid (G): show or hide cross-stitch cell grid";
+            return true;
+        case COMMAND_TOGGLE_JUMPS:
+            *title_out = "Toggle Jumps (J)";
+            *hint_out = "Toggle Jumps (J): show or hide jump/trim travel lines";
+            return true;
+        case COMMAND_TOGGLE_LOCKS:
+            *title_out = "Toggle Locks (L)";
+            *hint_out = "Toggle Locks (L): show or hide tie-in/tie-off lock stitch markers";
+            return true;
+        case COMMAND_ADD_COLOR_BLOCK:
+            *title_out = "Add Color Block";
+            *hint_out = "Add Color Block: append a new thread color block from palette";
+            return true;
+        case COMMAND_MERGE_COLORS:
+            *title_out = "Merge Same Colors";
+            *hint_out = "Merge Same Colors: combine duplicate color blocks to reduce thread changes";
+            return true;
+        case COMMAND_OPTIMIZE_CROSS_ROUTE:
+            *title_out = "Optimize Route (O)";
+            *hint_out = "Optimize Route (O): re-route crosses into continuous Row/Zig chains";
+            return true;
+        case COMMAND_PITCH_DECREASE:
+            *title_out = "Decrease Pitch ([)";
+            *hint_out = "Decrease Pitch ([): reduce cross-stitch cell pitch by 0.1 mm";
+            return true;
+        case COMMAND_PITCH_INCREASE:
+            *title_out = "Increase Pitch (])";
+            *hint_out = "Increase Pitch (]): increase cross-stitch cell pitch by 0.1 mm";
+            return true;
+        default:
+            return false;
+    }
+}
+
+static bool resolve_icon_button_array_tooltip(
+    const EditorState *state,
+    const UiButton *buttons,
+    size_t count,
+    int32_t mouse_x,
+    int32_t mouse_y,
+    char *title_out,
+    size_t title_capacity,
+    char *status_hint_out,
+    size_t status_hint_capacity,
+    UiRect *anchor_out
+) {
+    for (size_t button_index = 0U; button_index < count; button_index += 1U) {
+        const UiButton *button = &buttons[button_index];
+        if (button->icon == UI_ICON_NONE) {
+            continue;
+        }
+        if (!point_is_in_box(mouse_x, mouse_y, button->left_x, button->top_y, button->width, button->height)) {
+            continue;
+        }
+        const char *title = nullptr;
+        const char *hint = nullptr;
+        if (!lookup_command_tooltip(state, button->command_id, &title, &hint)) {
+            return false;
+        }
+        if (title_out != nullptr && title_capacity > 0U) {
+            (void)snprintf(title_out, title_capacity, "%s", title);
+        }
+        if (status_hint_out != nullptr && status_hint_capacity > 0U) {
+            (void)snprintf(status_hint_out, status_hint_capacity, "%s", hint);
+        }
+        if (anchor_out != nullptr) {
+            *anchor_out = (UiRect){button->left_x, button->top_y, button->width, button->height};
+        }
+        return true;
+    }
+    return false;
+}
+
+bool resolve_editor_tooltip(
+    const EditorState *state,
+    const EditorLayout *layout,
+    int32_t mouse_x,
+    int32_t mouse_y,
+    char *title_out,
+    size_t title_capacity,
+    char *status_hint_out,
+    size_t status_hint_capacity,
+    UiRect *anchor_out
+) {
+    if (title_out != nullptr && title_capacity > 0U) {
+        title_out[0] = '\0';
+    }
+    if (status_hint_out != nullptr && status_hint_capacity > 0U) {
+        status_hint_out[0] = '\0';
+    }
+    if (state == nullptr || layout == nullptr) {
+        return false;
+    }
+    if (resolve_icon_button_array_tooltip(
+            state,
+            layout->rail_buttons,
+            layout->rail_button_count,
+            mouse_x,
+            mouse_y,
+            title_out,
+            title_capacity,
+            status_hint_out,
+            status_hint_capacity,
+            anchor_out
+        )) {
+        return true;
+    }
+    if (resolve_icon_button_array_tooltip(
+            state,
+            layout->top_buttons,
+            layout->top_button_count,
+            mouse_x,
+            mouse_y,
+            title_out,
+            title_capacity,
+            status_hint_out,
+            status_hint_capacity,
+            anchor_out
+        )) {
+        return true;
+    }
+    if (resolve_icon_button_array_tooltip(
+            state,
+            layout->prop_buttons,
+            layout->prop_button_count,
+            mouse_x,
+            mouse_y,
+            title_out,
+            title_capacity,
+            status_hint_out,
+            status_hint_capacity,
+            anchor_out
+        )) {
+        return true;
+    }
+
+    if (layout->right_panel.width > 0 &&
+        rect_contains_point(layout->colors_list_rect, mouse_x, mouse_y) &&
+        state->design.block_count > 0U) {
+        const double ui_scale = effective_ui_scale(state);
+        const int32_t row_height = scale_ui_px(ui_scale, COLOR_ROW_HEIGHT);
+        const int32_t btn_size = scale_ui_px(ui_scale, COLOR_ROW_BTN_SIZE);
+        const int32_t btn_gap = scale_ui_px(ui_scale, COLOR_ROW_BTN_GAP);
+        const int32_t pad_4 = scale_ui_px(ui_scale, 4);
+        const int32_t buttons_total_w = 5 * btn_size + 4 * btn_gap;
+        const int32_t buttons_start_x =
+            layout->colors_list_rect.x + layout->colors_list_rect.width - pad_4 - buttons_total_w;
+        const int32_t scroll_offset = effective_color_scroll_offset(state, layout);
+        const int32_t relative_y = mouse_y - layout->colors_list_rect.y + scroll_offset;
+        if (relative_y >= 0 && row_height > 0) {
+            const size_t block_index = (size_t)(relative_y / row_height);
+            if (block_index < state->design.block_count) {
+                const int32_t row_y = layout->colors_list_rect.y + (int32_t)block_index * row_height - scroll_offset;
+                const int32_t button_y = row_y + (row_height - btn_size) / 2;
+                static const char *const color_titles[5] = {
+                    "Toggle Visibility",
+                    "Move Color Earlier",
+                    "Move Color Later",
+                    "Change Block Color",
+                    "Delete Color Block"
+                };
+                static const char *const color_hints[5] = {
+                    "Toggle Visibility: show/hide color block (Right-click row for Solo)",
+                    "Move Color Earlier: stitch this color block earlier",
+                    "Move Color Later: stitch this color block later",
+                    "Change Block Color: pick a new thread color for this block",
+                    "Delete Color Block: remove this color block from design"
+                };
+                for (int32_t action_index = 0; action_index < 5; action_index += 1) {
+                    const int32_t button_x = buttons_start_x + action_index * (btn_size + btn_gap);
+                    if (point_is_in_box(mouse_x, mouse_y, button_x, button_y, btn_size, btn_size)) {
+                        if (title_out != nullptr && title_capacity > 0U) {
+                            (void)snprintf(title_out, title_capacity, "%s", color_titles[action_index]);
+                        }
+                        if (status_hint_out != nullptr && status_hint_capacity > 0U) {
+                            (void)snprintf(status_hint_out, status_hint_capacity, "%s", color_hints[action_index]);
+                        }
+                        if (anchor_out != nullptr) {
+                            *anchor_out = (UiRect){button_x, button_y, btn_size, btn_size};
+                        }
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    return false;
+}
+
+UiRect compute_tooltip_rect(
+    const UiFont *font,
+    double ui_scale,
+    const char *text,
+    UiRect anchor,
+    int32_t canvas_width,
+    int32_t canvas_height
+) {
+    if (ui_scale < 1.0) {
+        ui_scale = 1.0;
+    }
+    const int32_t pad_x = scale_ui_px(ui_scale, 8);
+    const int32_t pad_y = scale_ui_px(ui_scale, 5);
+    const int32_t gap = scale_ui_px(ui_scale, 6);
+    const int32_t edge_margin = scale_ui_px(ui_scale, 4);
+
+    int32_t text_w = measure_ui_text_width(font, text);
+    int32_t text_h = scale_ui_px(ui_scale, 16);
+    if (font != nullptr && font->line_height > 0) {
+        text_h = font->line_height;
+    }
+
+    int32_t tip_w = text_w + 2 * pad_x;
+    int32_t tip_h = text_h + 2 * pad_y;
+    const int32_t max_allowed_w = canvas_width - 2 * edge_margin;
+    if (max_allowed_w > 16 && tip_w > max_allowed_w) {
+        tip_w = max_allowed_w;
+    }
+    const int32_t max_allowed_h = canvas_height - 2 * edge_margin;
+    if (max_allowed_h > 12 && tip_h > max_allowed_h) {
+        tip_h = max_allowed_h;
+    }
+
+    int32_t tip_x = anchor.x;
+    int32_t tip_y = anchor.y + anchor.height + gap;
+
+    /* Prefer right of anchor for left-edge controls, left of anchor for right-edge controls. */
+    if (anchor.x + anchor.width <= canvas_width / 4) {
+        tip_x = anchor.x + anchor.width + gap;
+        tip_y = anchor.y + (anchor.height - tip_h) / 2;
+    } else if (anchor.x >= (canvas_width * 3) / 4) {
+        tip_x = anchor.x - tip_w - gap;
+        tip_y = anchor.y + (anchor.height - tip_h) / 2;
+    } else if (tip_y + tip_h > canvas_height - edge_margin) {
+        tip_y = anchor.y - tip_h - gap;
+    }
+
+    if (tip_x + tip_w > canvas_width - edge_margin) {
+        tip_x = canvas_width - edge_margin - tip_w;
+    }
+    if (tip_x < edge_margin) {
+        tip_x = edge_margin;
+    }
+    if (tip_y + tip_h > canvas_height - edge_margin) {
+        tip_y = canvas_height - edge_margin - tip_h;
+    }
+    if (tip_y < edge_margin) {
+        tip_y = edge_margin;
+    }
+
+    return (UiRect){tip_x, tip_y, tip_w, tip_h};
+}
+
+static void render_editor_tooltip(
+    PixelCanvas *canvas,
+    const EditorState *state,
+    const char *title,
+    UiRect anchor
+) {
+    if (canvas == nullptr || state == nullptr || title == nullptr || title[0] == '\0') {
+        return;
+    }
+    const double ui_scale = effective_ui_scale(state);
+    const UiRect tip = compute_tooltip_rect(
+        &state->ui_font,
+        ui_scale,
+        title,
+        anchor,
+        canvas->width,
+        canvas->height
+    );
+    reset_canvas_clip(canvas);
+    draw_filled_rectangle(canvas, tip.x, tip.y, tip.width, tip.height, pack_rgb_pixel(20U, 24U, 31U));
+    draw_rectangle_outline(canvas, tip.x, tip.y, tip.width, tip.height, pack_rgb_pixel(132U, 174U, 232U), 0);
+    const UiRect text_rect = {tip.x + 2, tip.y + 1, tip.width - 4, tip.height - 2};
+    draw_ui_text_centered(canvas, &state->ui_font, text_rect, title, pack_rgb_pixel(242U, 246U, 252U));
 }
 
 static void render_palette_modal(PixelCanvas *canvas, EditorState *state) {
@@ -3167,8 +3898,8 @@ static void render_strip_modal(PixelCanvas *canvas, const EditorState *state) {
     const int32_t footer_y = layout.modal_top + layout.modal_height - scale_ui_px(ui_scale, 40);
     const int32_t footer_h = scale_ui_px(ui_scale, 30);
     const int32_t summary_x = layout.modal_left + scale_ui_px(ui_scale, 12);
-    if (layout.button_count >= 4U) {
-        const int32_t insert_left = layout.buttons[layout.button_count - 4U].left_x - scale_ui_px(ui_scale, 8);
+    if (layout.button_count >= 3U) {
+        const int32_t insert_left = layout.buttons[layout.button_count - 3U].left_x - scale_ui_px(ui_scale, 8);
         if (insert_left > summary_x) {
             canvas->clip_min_x = summary_x;
             canvas->clip_max_x = insert_left;
@@ -3176,6 +3907,39 @@ static void render_strip_modal(PixelCanvas *canvas, const EditorState *state) {
     }
     draw_ui_text_vcentered(canvas, &state->ui_font, summary_x, footer_y, footer_h, summary, pack_rgb_pixel(204U, 232U, 255U));
     reset_canvas_clip(canvas);
+
+    for (size_t button_index = 0U; button_index < layout.button_count; button_index += 1U) {
+        const UiButton *btn = &layout.buttons[button_index];
+        if (btn->icon == UI_ICON_NONE ||
+            !point_is_in_box(state->mouse_screen_x, state->mouse_screen_y, btn->left_x, btn->top_y, btn->width, btn->height)) {
+            continue;
+        }
+        const char *strip_tip = nullptr;
+        switch (btn->command_id) {
+            case STRIP_CMD_CLEAR:
+                strip_tip = "Clear Strip Pattern";
+                break;
+            case STRIP_CMD_MIRROR_X:
+                strip_tip = "Mirror Horizontal";
+                break;
+            case STRIP_CMD_MIRROR_Y:
+                strip_tip = "Mirror Vertical";
+                break;
+            case STRIP_CMD_UNDO:
+                strip_tip = "Undo Strip Edit (Ctrl+Z)";
+                break;
+            case STRIP_CMD_SAVE_AS:
+                strip_tip = "Save Strip As (.jef / .pes)";
+                break;
+            default:
+                break;
+        }
+        if (strip_tip != nullptr) {
+            const UiRect anchor = {btn->left_x, btn->top_y, btn->width, btn->height};
+            render_editor_tooltip(canvas, state, strip_tip, anchor);
+        }
+        break;
+    }
 }
 
 static void render_scale_modal(PixelCanvas *canvas, const EditorState *state) {
@@ -3662,6 +4426,8 @@ static uint64_t compute_ui_chrome_signature(
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->active_color_block_index);
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->color_scroll_offset);
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->selected_segment_count);
+    hash_value = fnv1a_mix_u64(hash_value, (uint64_t)history_can_undo(&state->history));
+    hash_value = fnv1a_mix_u64(hash_value, (uint64_t)history_can_redo(&state->history));
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->is_dragging_selection);
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->scale_modal_open);
     if (state->scale_modal_open) {
@@ -3829,12 +4595,37 @@ void render_editor_frame(PixelCanvas *canvas, EditorState *state) {
         cache->last_viewport_left != viewport.left ||
         cache->last_viewport_top != viewport.top;
 
+    char tooltip_title[96] = {};
+    char tooltip_hint[192] = {};
+    UiRect tooltip_anchor = {};
+    const bool tooltip_active =
+        !any_modal_open &&
+        !mouse_in_viewport &&
+        resolve_editor_tooltip(
+            state,
+            &layout,
+            state->mouse_screen_x,
+            state->mouse_screen_y,
+            tooltip_title,
+            sizeof(tooltip_title),
+            tooltip_hint,
+            sizeof(tooltip_hint),
+            &tooltip_anchor
+        );
+
+    const uint64_t ui_signature =
+        compute_ui_chrome_signature(state, &layout, canvas->width, canvas->height, mouse_in_viewport);
+    const bool tooltip_changed =
+        tooltip_active != cache->last_had_tooltip ||
+        (tooltip_active && ui_signature != cache->last_ui_signature);
+
     bool need_full_viewport_blit =
         target_changed ||
         any_modal_open ||
         cache->last_modal_was_open ||
         show_start_screen ||
-        cache->last_had_start_screen;
+        cache->last_had_start_screen ||
+        tooltip_changed;
 
     bool has_curr_overlay = false;
     int32_t curr_min_x = 0;
@@ -4247,8 +5038,6 @@ void render_editor_frame(PixelCanvas *canvas, EditorState *state) {
         union_overlay_rect(&has_dirty, &dirty_min_x, &dirty_min_y, &dirty_max_x, &dirty_max_y, curr_min_x, curr_min_y, curr_max_x, curr_max_y);
     }
 
-    const uint64_t ui_signature =
-        compute_ui_chrome_signature(state, &layout, canvas->width, canvas->height, mouse_in_viewport);
     const bool need_ui_redraw =
         need_full_viewport_blit || ui_signature != cache->last_ui_signature;
 
@@ -4257,10 +5046,13 @@ void render_editor_frame(PixelCanvas *canvas, EditorState *state) {
         render_top_bar(canvas, state, &layout);
         render_left_tool_rail(canvas, state, &layout);
         render_right_panel(canvas, state, &layout);
-        render_bottom_bar(canvas, state, &layout, total_stats);
+        render_bottom_bar(canvas, state, &layout, total_stats, tooltip_hint);
         render_strip_modal(canvas, state);
         render_scale_modal(canvas, state);
         render_palette_modal(canvas, state);
+        if (tooltip_active) {
+            render_editor_tooltip(canvas, state, tooltip_title, tooltip_anchor);
+        }
         union_overlay_rect(&has_dirty, &dirty_min_x, &dirty_min_y, &dirty_max_x, &dirty_max_y, 0, 0, canvas->width, canvas->height);
     }
 
@@ -4272,6 +5064,7 @@ void render_editor_frame(PixelCanvas *canvas, EditorState *state) {
     cache->last_ui_signature = ui_signature;
     cache->last_modal_was_open = any_modal_open;
     cache->last_had_start_screen = show_start_screen;
+    cache->last_had_tooltip = tooltip_active;
     if (!overlay_unchanged) {
         cache->has_prev_overlay = has_curr_overlay;
         cache->prev_overlay_min_x = curr_min_x;

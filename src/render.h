@@ -103,6 +103,7 @@ typedef struct {
     bool has_last_overlay_signature;
     bool last_modal_was_open;
     bool last_had_start_screen;
+    bool last_had_tooltip;
     bool has_prev_overlay;
     int32_t prev_overlay_min_x;
     int32_t prev_overlay_min_y;

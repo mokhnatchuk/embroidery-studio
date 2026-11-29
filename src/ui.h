@@ -16,7 +16,7 @@ constexpr size_t UI_FONT_EXTRA_COUNT = 12U;
 constexpr size_t UI_FONT_GLYPH_COUNT =
     UI_FONT_ASCII_COUNT + UI_FONT_CYRILLIC_COUNT + UI_FONT_EXTRA_COUNT;
 constexpr int32_t TOP_BAR_HEIGHT = 38;
-constexpr int32_t LEFT_RAIL_WIDTH = 76;
+constexpr int32_t LEFT_RAIL_WIDTH = 46;
 constexpr int32_t RIGHT_PANEL_WIDTH = 268;
 constexpr int32_t BOTTOM_BAR_HEIGHT = 60;
 constexpr int32_t COLOR_ROW_HEIGHT = 36;
@@ -31,6 +31,62 @@ constexpr size_t SAVE_DIALOG_FILTER_COUNT = 3U;
 
 static_assert(UI_FONT_GLYPH_COUNT == 203U, "UI font atlas must hold 203 pre-baked glyphs");
 
+typedef enum : uint8_t {
+    UI_ICON_NONE = 0U,
+    UI_ICON_SELECT_ELEMENT = 1U,
+    UI_ICON_SELECT_CROSS = 2U,
+    UI_ICON_DRAW_CROSS = 3U,
+    UI_ICON_CROP = 4U,
+    UI_ICON_CUT = 5U,
+    UI_ICON_SPLIT_V = 6U,
+    UI_ICON_SPLIT_H = 7U,
+    UI_ICON_CLONE = 8U,
+    UI_ICON_PICK = 9U,
+    UI_ICON_ROTATE_90 = 10U,
+    UI_ICON_FLIP_X = 11U,
+    UI_ICON_FLIP_Y = 12U,
+    UI_ICON_CENTER = 13U,
+    UI_ICON_RECOLOR = 14U,
+    UI_ICON_DELETE = 15U,
+    UI_ICON_OPEN = 16U,
+    UI_ICON_MERGE = 17U,
+    UI_ICON_SAVE = 18U,
+    UI_ICON_SAVE_AS = 19U,
+    UI_ICON_STRIP = 20U,
+    UI_ICON_UNDO = 21U,
+    UI_ICON_REDO = 22U,
+    UI_ICON_FIT = 23U,
+    UI_ICON_PANEL_CLOSE = 24U,
+    UI_ICON_PANEL_OPEN = 25U,
+    UI_ICON_VIEW_THREAD = 26U,
+    UI_ICON_VIEW_BLOCKS = 27U,
+    UI_ICON_VIEW_LINE = 28U,
+    UI_ICON_DROP_OPEN = 29U,
+    UI_ICON_DROP_MERGE = 30U,
+    UI_ICON_EYE_OPEN = 31U,
+    UI_ICON_EYE_CLOSED = 32U,
+    UI_ICON_ARROW_UP = 33U,
+    UI_ICON_ARROW_DOWN = 34U,
+    UI_ICON_SWATCH_EDIT = 35U,
+    UI_ICON_CROSS_CLOSE = 36U,
+    UI_ICON_ROTATE_HOOP = 37U,
+    UI_ICON_GRID = 38U,
+    UI_ICON_JUMPS = 39U,
+    UI_ICON_LOCK = 40U,
+    UI_ICON_SCALE = 41U,
+    UI_ICON_FIT_HOOP = 42U,
+    UI_ICON_ADD_COLOR = 43U,
+    UI_ICON_MERGE_COLORS = 44U,
+    UI_ICON_OPTIMIZE_ROUTE = 45U,
+    UI_ICON_ROUTE_ROW = 46U,
+    UI_ICON_ROUTE_ZIG = 47U,
+    UI_ICON_CHECK = 48U,
+    UI_ICON_MINUS = 49U,
+    UI_ICON_COUNT = 50U
+} UiIconKind;
+
+static_assert(UI_ICON_COUNT == 50U, "UI icon enum count must match lucide_icon_codepoints");
+
 typedef struct {
     uint32_t atlas_offset;
     uint16_t width;
@@ -44,7 +100,16 @@ typedef struct {
 typedef struct {
     uint8_t *alpha_pixels;
     size_t alpha_byte_count;
+    UiGlyphMetric glyphs[UI_ICON_COUNT];
+    int32_t pixel_size;
+} UiIconAtlas;
+
+typedef struct {
+    uint8_t *alpha_pixels;
+    size_t alpha_byte_count;
     UiGlyphMetric glyphs[UI_FONT_GLYPH_COUNT];
+    UiIconAtlas icons_regular;
+    UiIconAtlas icons_mini;
     int32_t pixel_size;
     int32_t ascender;
     int32_t descender;
@@ -182,9 +247,8 @@ typedef enum : uint8_t {
     STRIP_CMD_MIRROR_Y = 15U,
     STRIP_CMD_UNDO = 16U,
     STRIP_CMD_INSERT = 17U,
-    STRIP_CMD_SAVE_JEF = 18U,
-    STRIP_CMD_SAVE_AS = 19U,
-    STRIP_CMD_CLOSE = 20U
+    STRIP_CMD_SAVE_AS = 18U,
+    STRIP_CMD_CLOSE = 19U
 } StripCommand;
 
 typedef enum : uint8_t {
@@ -212,7 +276,10 @@ typedef struct {
     int32_t width;
     int32_t height;
     uint8_t command_id;
+    UiIconKind icon;
     char label[32];
+    bool icon_only;
+    bool is_disabled;
     bool is_active;
     bool is_accent;
     bool is_danger;
@@ -455,6 +522,15 @@ void draw_ui_text_centered(
     const char *text,
     uint32_t packed_color
 );
+void draw_ui_icon(
+    PixelCanvas *canvas,
+    const UiFont *font,
+    UiIconKind icon,
+    int32_t box_x,
+    int32_t box_y,
+    int32_t box_size,
+    uint32_t packed_color
+);
 void draw_ui_button(
     PixelCanvas *canvas,
     const UiFont *font,
@@ -601,6 +677,26 @@ bool hit_test_strip_editor_cell(
     int32_t mouse_y,
     int32_t *column_out,
     int32_t *row_out
+);
+
+bool resolve_editor_tooltip(
+    const EditorState *state,
+    const EditorLayout *layout,
+    int32_t mouse_x,
+    int32_t mouse_y,
+    char *title_out,
+    size_t title_capacity,
+    char *status_hint_out,
+    size_t status_hint_capacity,
+    UiRect *anchor_out
+);
+UiRect compute_tooltip_rect(
+    const UiFont *font,
+    double ui_scale,
+    const char *text,
+    UiRect anchor,
+    int32_t canvas_width,
+    int32_t canvas_height
 );
 
 void render_editor_frame(PixelCanvas *canvas, EditorState *state);
