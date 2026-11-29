@@ -15,8 +15,31 @@ static_assert(
     "Embedded Lucide codepoint table must match UI_ICON_COUNT"
 );
 
-constexpr int32_t COLOR_ROW_BTN_SIZE = 26;
-constexpr int32_t COLOR_ROW_BTN_GAP = 3;
+constexpr int32_t COLOR_ROW_BTN_SIZE = 24;
+constexpr int32_t COLOR_ROW_BTN_GAP = 4;
+
+/* Centralized neutral dark graphite palette (R = G = B) + neutral light-gray accent. */
+constexpr uint32_t UI_COLOR_CHROME_BG_DARK = (0xFFU << 24U) | (18U << 16U) | (18U << 8U) | 18U;
+constexpr uint32_t UI_COLOR_CHROME_BG = (0xFFU << 24U) | (24U << 16U) | (24U << 8U) | 24U;
+constexpr uint32_t UI_COLOR_CHROME_BORDER = (0xFFU << 24U) | (48U << 16U) | (48U << 8U) | 48U;
+constexpr uint32_t UI_COLOR_BTN_BG = (0xFFU << 24U) | (36U << 16U) | (36U << 8U) | 36U;
+constexpr uint32_t UI_COLOR_BTN_BORDER = (0xFFU << 24U) | (56U << 16U) | (56U << 8U) | 56U;
+constexpr uint32_t UI_COLOR_BTN_FG = (0xFFU << 24U) | (224U << 16U) | (224U << 8U) | 224U;
+constexpr uint32_t UI_COLOR_BTN_HOVER_BG = (0xFFU << 24U) | (52U << 16U) | (52U << 8U) | 52U;
+constexpr uint32_t UI_COLOR_BTN_HOVER_BORDER = (0xFFU << 24U) | (92U << 16U) | (92U << 8U) | 92U;
+constexpr uint32_t UI_COLOR_BTN_HOVER_FG = (0xFFU << 24U) | (248U << 16U) | (248U << 8U) | 248U;
+constexpr uint32_t UI_COLOR_BTN_DISABLED_BG = (0xFFU << 24U) | (26U << 16U) | (26U << 8U) | 26U;
+constexpr uint32_t UI_COLOR_BTN_DISABLED_BORDER = (0xFFU << 24U) | (42U << 16U) | (42U << 8U) | 42U;
+constexpr uint32_t UI_COLOR_BTN_DISABLED_FG = (0xFFU << 24U) | (108U << 16U) | (108U << 8U) | 108U;
+constexpr uint32_t UI_COLOR_READOUT_BG = (0xFFU << 24U) | (22U << 16U) | (22U << 8U) | 22U;
+constexpr uint32_t UI_COLOR_READOUT_BORDER = (0xFFU << 24U) | (48U << 16U) | (48U << 8U) | 48U;
+constexpr uint32_t UI_COLOR_READOUT_FG = (0xFFU << 24U) | (216U << 16U) | (216U << 8U) | 216U;
+constexpr uint32_t UI_COLOR_ACCENT_BG = (0xFFU << 24U) | (74U << 16U) | (74U << 8U) | 74U;
+constexpr uint32_t UI_COLOR_ACCENT_HOVER_BG = (0xFFU << 24U) | (88U << 16U) | (88U << 8U) | 88U;
+constexpr uint32_t UI_COLOR_ACCENT_BORDER = (0xFFU << 24U) | (214U << 16U) | (214U << 8U) | 214U;
+constexpr uint32_t UI_COLOR_ACCENT_HOVER_BORDER = (0xFFU << 24U) | (240U << 16U) | (240U << 8U) | 240U;
+constexpr uint32_t UI_COLOR_ACCENT_FG = (0xFFU << 24U) | (248U << 16U) | (248U << 8U) | 248U;
+constexpr uint32_t UI_COLOR_TEXT_MUTED = (0xFFU << 24U) | (164U << 16U) | (164U << 8U) | 164U;
 
 static const uint32_t ui_font_extra_codepoints[UI_FONT_EXTRA_COUNT] = {
     0x0490U, /* Ґ */
@@ -705,7 +728,7 @@ static void bake_embedded_lucide_icons(UiFont *font, FT_Library library, int32_t
         return;
     }
     const int32_t clamped_ui = clamp_ui_font_pixel_size(ui_pixel_size);
-    const int32_t regular_px = (clamped_ui * 9 + 4) / 8;
+    const int32_t regular_px = clamped_ui;
     const int32_t mini_px = (clamped_ui * 7 + 4) / 8;
     (void)bake_lucide_icon_atlas(&font->icons_regular, library, regular_px);
     (void)bake_lucide_icon_atlas(&font->icons_mini, library, mini_px);
@@ -1156,32 +1179,33 @@ void draw_ui_button(
         point_is_in_box(mouse_x, mouse_y, button->left_x, button->top_y, button->width, button->height);
     const bool use_accent = button->is_active || button->is_accent;
 
-    /* Minimalist two-tone palette: neutral base + single accent for active/selected controls. */
-    uint32_t background = pack_rgb_pixel(48U, 52U, 60U);
-    uint32_t border = pack_rgb_pixel(78U, 84U, 96U);
-    uint32_t text_color = pack_rgb_pixel(228U, 232U, 238U);
+    /* Pure neutral dark graphite palette + warm amber accent for active/selected controls. */
+    uint32_t background = UI_COLOR_BTN_BG;
+    uint32_t border = UI_COLOR_BTN_BORDER;
+    uint32_t text_color = UI_COLOR_BTN_FG;
 
     if (button->is_disabled) {
-        background = pack_rgb_pixel(38U, 41U, 48U);
-        border = pack_rgb_pixel(62U, 67U, 76U);
-        text_color = pack_rgb_pixel(128U, 136U, 148U);
+        background = UI_COLOR_BTN_DISABLED_BG;
+        border = UI_COLOR_BTN_DISABLED_BORDER;
+        text_color = UI_COLOR_BTN_DISABLED_FG;
     } else if (button->is_readout) {
-        background = pack_rgb_pixel(30U, 33U, 40U);
-        border = pack_rgb_pixel(60U, 66U, 76U);
-        text_color = pack_rgb_pixel(214U, 224U, 238U);
+        background = UI_COLOR_READOUT_BG;
+        border = UI_COLOR_READOUT_BORDER;
+        text_color = UI_COLOR_READOUT_FG;
     } else if (use_accent) {
-        background = pack_rgb_pixel(46U, 108U, 188U);
-        border = pack_rgb_pixel(124U, 180U, 246U);
-        text_color = pack_rgb_pixel(255U, 255U, 255U);
+        background = UI_COLOR_ACCENT_BG;
+        border = UI_COLOR_ACCENT_BORDER;
+        text_color = UI_COLOR_ACCENT_FG;
     }
     if (is_hovered) {
         if (use_accent) {
-            background = pack_rgb_pixel(58U, 124U, 208U);
-            border = pack_rgb_pixel(168U, 208U, 255U);
+            background = UI_COLOR_ACCENT_HOVER_BG;
+            border = UI_COLOR_ACCENT_HOVER_BORDER;
+            text_color = UI_COLOR_ACCENT_FG;
         } else {
-            background = pack_rgb_pixel(64U, 70U, 82U);
-            border = pack_rgb_pixel(144U, 156U, 176U);
-            text_color = pack_rgb_pixel(246U, 248U, 252U);
+            background = UI_COLOR_BTN_HOVER_BG;
+            border = UI_COLOR_BTN_HOVER_BORDER;
+            text_color = UI_COLOR_BTN_HOVER_FG;
         }
     }
 
@@ -1829,7 +1853,7 @@ EditorLayout compute_editor_layout(
     const int32_t left_limit = panel_btn_x - scale_ui_px(ui_scale, 8);
 
     int32_t cursor_x = edge_pad;
-    const int32_t top_group_gap = scale_ui_px(ui_scale, 6);
+    const int32_t top_group_gap = scale_ui_px(ui_scale, 8);
     const bool undo_disabled = !history_can_undo(&state->history);
     const bool redo_disabled = !history_can_redo(&state->history);
 
@@ -1851,6 +1875,7 @@ EditorLayout compute_editor_layout(
         view_icon = UI_ICON_VIEW_LINE;
     }
     append_top_bar_icon_button(&layout, &cursor_x, left_limit, top_btn_y, top_btn_h, top_btn_gap, COMMAND_CYCLE_VIEW_MODE, view_icon, false, false, false);
+    append_top_bar_icon_button(&layout, &cursor_x, left_limit, top_btn_y, top_btn_h, top_btn_gap, COMMAND_CYCLE_CANVAS_BG, UI_ICON_CANVAS_BG, state->canvas_bg != CANVAS_BG_WHITE, false, false);
     append_top_bar_icon_button(&layout, &cursor_x, left_limit, top_btn_y, top_btn_h, top_btn_gap, COMMAND_FIT_VIEW, UI_ICON_FIT, false, false, false);
 
     UiIconKind drop_icon = UI_ICON_DROP_OPEN;
@@ -1882,13 +1907,13 @@ EditorLayout compute_editor_layout(
     );
     set_last_button_icon(layout.top_buttons, layout.top_button_count, panel_icon, true, false);
 
-    /* Left tool rail: 9 tools + 4 transforms + 2 selection actions as compact square icon buttons. */
+    /* Left tool rail: 9 tools + 4 transforms + 2 selection actions as uniform 28x28 square icon buttons. */
     const int32_t rail_btn_x = scale_ui_px(ui_scale, 6);
     const int32_t rail_btn_w = left_rail_w - 2 * rail_btn_x;
     const int32_t rail_btn_h = rail_btn_w;
-    const int32_t rail_gap = scale_ui_px(ui_scale, 3);
-    const int32_t rail_group_gap = scale_ui_px(ui_scale, 7);
-    int32_t rail_y = middle_top + scale_ui_px(ui_scale, 5);
+    const int32_t rail_gap = scale_ui_px(ui_scale, 4);
+    const int32_t rail_group_gap = scale_ui_px(ui_scale, 6);
+    int32_t rail_y = middle_top + scale_ui_px(ui_scale, 6);
     const int32_t rail_bottom = middle_top + middle_height - scale_ui_px(ui_scale, 4);
     const bool has_selection = (state->selected_segment_count > 0U);
 
@@ -1949,39 +1974,39 @@ EditorLayout compute_editor_layout(
         rail_y += rail_btn_h + rail_gap;
     }
 
-    /* Right panel: clean text value rows + 2 balanced 4-icon action rows + scrollable Colors list. */
+    /* Right panel: rigid 8-column grid (u = 28px, gap = 4px, 8*28 + 7*4 = 252px) + aligned Colors list. */
     if (layout.right_panel.width > 0) {
         const int32_t prop_pad = scale_ui_px(ui_scale, 8);
         const int32_t prop_gap = scale_ui_px(ui_scale, 4);
         const int32_t prop_x = layout.right_panel.x + prop_pad;
         const int32_t inner_w = layout.right_panel.width - 2 * prop_pad;
         int32_t prop_y = middle_top + prop_pad;
-        const int32_t row_h = scale_ui_px(ui_scale, 28);
-        const int32_t row_step = scale_ui_px(ui_scale, 33);
+        const int32_t col_u = scale_ui_px(ui_scale, 28);
+        const int32_t row_h = col_u;
+        const int32_t row_step = row_h + prop_gap;
+        const int32_t span_1u = col_u;
+        const int32_t span_3u = 3 * col_u + 2 * prop_gap;
+        const int32_t span_4u = 4 * col_u + 3 * prop_gap;
         char label_buf[32] = {};
 
-        /* Row 1: Grid pitch (- / value / +) and passes (1x..8x). */
-        const int32_t r1_w1 = scale_ui_px(ui_scale, 36);
-        const int32_t r1_w2 = scale_ui_px(ui_scale, 88);
-        const int32_t r1_w3 = scale_ui_px(ui_scale, 36);
-        const int32_t r1_w4 = inner_w - (r1_w1 + r1_w2 + r1_w3 + 3 * prop_gap);
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x, prop_y, r1_w1, row_h, COMMAND_PITCH_DECREASE, "", false, false, false, false, false, no_swatch);
+        /* Row 1: [-] (1u), [pitch mm] (4u), [+] (1u), [passes] (2u). */
+        const int32_t r1_w4 = inner_w - (span_1u + span_4u + span_1u + 3 * prop_gap);
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x, prop_y, span_1u, row_h, COMMAND_PITCH_DECREASE, "", false, false, false, false, false, no_swatch);
         set_last_button_icon(layout.prop_buttons, layout.prop_button_count, UI_ICON_MINUS, true, false);
         (void)snprintf(label_buf, sizeof(label_buf), "%.1fmm", (double)state->grid.cross_pitch_units * 0.1);
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + r1_w1 + prop_gap, prop_y, r1_w2, row_h, COMMAND_NONE, label_buf, false, false, false, true, false, no_swatch);
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + r1_w1 + r1_w2 + 2 * prop_gap, prop_y, r1_w3, row_h, COMMAND_PITCH_INCREASE, "", false, false, false, false, false, no_swatch);
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + span_1u + prop_gap, prop_y, span_4u, row_h, COMMAND_NONE, label_buf, false, false, false, true, false, no_swatch);
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + span_1u + span_4u + 2 * prop_gap, prop_y, span_1u, row_h, COMMAND_PITCH_INCREASE, "", false, false, false, false, false, no_swatch);
         set_last_button_icon(layout.prop_buttons, layout.prop_button_count, UI_ICON_ADD_COLOR, true, false);
         (void)snprintf(label_buf, sizeof(label_buf), "%dx", state->grid.cross_passes);
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + r1_w1 + r1_w2 + r1_w3 + 3 * prop_gap, prop_y, r1_w4, row_h, COMMAND_CYCLE_PASSES, label_buf, false, false, false, false, false, no_swatch);
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + 2 * span_1u + span_4u + 3 * prop_gap, prop_y, r1_w4, row_h, COMMAND_CYCLE_PASSES, label_buf, false, false, false, false, false, no_swatch);
         prop_y += row_step;
 
-        /* Row 2: Cross profile values (Top:\, Edge/Center/Sampled) + pure Row/Zig route icon. */
+        /* Row 2: [Top:\] (3u), [Edge/Center/Sampled] (4u), [Row/Zig icon] (1u). */
         const bool is_sampled = state->grid.use_sampled_template && state->grid.sampled.valid;
-        const int32_t prof_w1 = scale_ui_px(ui_scale, 78);
-        const int32_t prof_w3 = scale_ui_px(ui_scale, 40);
-        const int32_t prof_w2 = inner_w - (prof_w1 + prof_w3 + 2 * prop_gap);
+        const int32_t r2_last_x = prop_x + span_3u + span_4u + 2 * prop_gap;
+        const int32_t r2_last_w = (prop_x + inner_w) - r2_last_x;
         (void)snprintf(label_buf, sizeof(label_buf), "Top:%s", cross_top_diagonal_label(state->grid.top_diagonal));
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x, prop_y, prof_w1, row_h, COMMAND_TOGGLE_CROSS_TOP_DIAGONAL, label_buf, !is_sampled && state->grid.top_diagonal == CROSS_TOP_SLASH, false, false, false, false, no_swatch);
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x, prop_y, span_3u, row_h, COMMAND_TOGGLE_CROSS_TOP_DIAGONAL, label_buf, !is_sampled && state->grid.top_diagonal == CROSS_TOP_SLASH, false, false, false, false, no_swatch);
         const char *short_style_label = "Edge";
         if (is_sampled) {
             short_style_label = "Sampled";
@@ -1990,16 +2015,16 @@ EditorLayout compute_editor_layout(
         } else if (state->grid.cross_style == CROSS_STYLE_LAYERED) {
             short_style_label = "Layer";
         }
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + prof_w1 + prop_gap, prop_y, prof_w2, row_h, COMMAND_CYCLE_CROSS_STYLE, short_style_label, is_sampled || state->grid.cross_style != CROSS_STYLE_EDGE, false, false, false, false, no_swatch);
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + span_3u + prop_gap, prop_y, span_4u, row_h, COMMAND_CYCLE_CROSS_STYLE, short_style_label, is_sampled || state->grid.cross_style != CROSS_STYLE_EDGE, false, false, false, false, no_swatch);
         UiIconKind route_icon = UI_ICON_ROUTE_ROW;
         if (state->grid.route_mode == CROSS_ROUTE_ZIGZAG) {
             route_icon = UI_ICON_ROUTE_ZIG;
         }
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + prof_w1 + prof_w2 + 2 * prop_gap, prop_y, prof_w3, row_h, COMMAND_TOGGLE_CROSS_ROUTE_MODE, "", !is_sampled && state->grid.route_mode == CROSS_ROUTE_ZIGZAG, false, false, false, false, no_swatch);
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, r2_last_x, prop_y, r2_last_w, row_h, COMMAND_TOGGLE_CROSS_ROUTE_MODE, "", !is_sampled && state->grid.route_mode == CROSS_ROUTE_ZIGZAG, false, false, false, false, no_swatch);
         set_last_button_icon(layout.prop_buttons, layout.prop_button_count, route_icon, true, false);
         prop_y += row_step;
 
-        /* Row 3: Thread thickness, Hoop preset, and pure Rotate Hoop icon. */
+        /* Row 3: [Thk.35] (3u), [200x280] (4u), [RotateHoop icon] (1u). */
         size_t safe_thk = state->thread_thickness_index;
         if (safe_thk >= THREAD_THICKNESS_PRESET_COUNT) {
             safe_thk = 1U;
@@ -2008,54 +2033,47 @@ EditorLayout compute_editor_layout(
         if (safe_hoop >= HOOP_PRESET_COUNT) {
             safe_hoop = 0U;
         }
-        const int32_t r2_w1 = scale_ui_px(ui_scale, 94);
-        const int32_t r2_w3 = scale_ui_px(ui_scale, 40);
-        const int32_t r2_w2 = inner_w - (r2_w1 + r2_w3 + 2 * prop_gap);
         (void)snprintf(label_buf, sizeof(label_buf), "Thk.%.0f", thread_thickness_units[safe_thk] * 10.0);
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x, prop_y, r2_w1, row_h, COMMAND_CYCLE_THREAD_THICKNESS, label_buf, false, false, false, false, false, no_swatch);
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + r2_w1 + prop_gap, prop_y, r2_w2, row_h, COMMAND_CYCLE_HOOP, standard_hoop_presets[safe_hoop].label, safe_hoop != 0U, false, false, false, false, no_swatch);
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + r2_w1 + r2_w2 + 2 * prop_gap, prop_y, r2_w3, row_h, COMMAND_ROTATE_HOOP, "", state->hoop_rotated, false, false, false, false, no_swatch);
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x, prop_y, span_3u, row_h, COMMAND_CYCLE_THREAD_THICKNESS, label_buf, false, false, false, false, false, no_swatch);
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, prop_x + span_3u + prop_gap, prop_y, span_4u, row_h, COMMAND_CYCLE_HOOP, standard_hoop_presets[safe_hoop].label, safe_hoop != 0U, false, false, false, false, no_swatch);
+        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, r2_last_x, prop_y, r2_last_w, row_h, COMMAND_ROTATE_HOOP, "", state->hoop_rotated, false, false, false, false, no_swatch);
         set_last_button_icon(layout.prop_buttons, layout.prop_button_count, UI_ICON_ROTATE_HOOP, true, false);
         prop_y += row_step;
 
-        /* Row 4: 4 uniform pure icon actions/toggles (Scale, FitHoop, Grid, Jumps). */
-        const int32_t q_w = (inner_w - 3 * prop_gap) / 4;
-        const int32_t q_w_last = inner_w - 3 * (q_w + prop_gap);
-        const int32_t q_x0 = prop_x;
-        const int32_t q_x1 = q_x0 + q_w + prop_gap;
-        const int32_t q_x2 = q_x1 + q_w + prop_gap;
-        const int32_t q_x3 = q_x2 + q_w + prop_gap;
-
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, q_x0, prop_y, q_w, row_h, COMMAND_OPEN_SCALE_MODAL, "", state->scale_modal_open, false, false, false, false, no_swatch);
-        set_last_button_icon(layout.prop_buttons, layout.prop_button_count, UI_ICON_SCALE, true, false);
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, q_x1, prop_y, q_w, row_h, COMMAND_FIT_TO_HOOP, "", false, false, false, false, false, no_swatch);
-        set_last_button_icon(layout.prop_buttons, layout.prop_button_count, UI_ICON_FIT_HOOP, true, false);
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, q_x2, prop_y, q_w, row_h, COMMAND_TOGGLE_GRID, "", state->show_grid, false, false, false, false, no_swatch);
-        set_last_button_icon(layout.prop_buttons, layout.prop_button_count, UI_ICON_GRID, true, false);
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, q_x3, prop_y, q_w_last, row_h, COMMAND_TOGGLE_JUMPS, "", state->show_jumps, false, false, false, false, no_swatch);
-        set_last_button_icon(layout.prop_buttons, layout.prop_button_count, UI_ICON_JUMPS, true, false);
-        prop_y += row_step;
-
-        /* Row 5: 4 uniform pure icon actions/toggles (Locks, Optimize Route, +Color, Merge Colors). */
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, q_x0, prop_y, q_w, row_h, COMMAND_TOGGLE_LOCKS, "", state->show_locks, false, false, false, false, no_swatch);
-        set_last_button_icon(layout.prop_buttons, layout.prop_button_count, UI_ICON_LOCK, true, false);
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, q_x1, prop_y, q_w, row_h, COMMAND_OPTIMIZE_CROSS_ROUTE, "", state->selected_segment_count > 0U, false, false, false, false, no_swatch);
-        set_last_button_icon(layout.prop_buttons, layout.prop_button_count, UI_ICON_OPTIMIZE_ROUTE, true, false);
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, q_x2, prop_y, q_w, row_h, COMMAND_ADD_COLOR_BLOCK, "", false, false, false, false, false, no_swatch);
-        set_last_button_icon(layout.prop_buttons, layout.prop_button_count, UI_ICON_ADD_COLOR, true, false);
-        add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, q_x3, prop_y, q_w_last, row_h, COMMAND_MERGE_COLORS, "", false, false, false, false, false, no_swatch);
-        set_last_button_icon(layout.prop_buttons, layout.prop_button_count, UI_ICON_MERGE_COLORS, true, false);
+        /* Row 4: Single horizontal row of 8 uniform 28x28 square icon buttons. */
+        const struct {
+            uint8_t cmd;
+            UiIconKind icon;
+            bool active;
+        } action_row[8] = {
+            {COMMAND_OPEN_SCALE_MODAL, UI_ICON_SCALE, state->scale_modal_open},
+            {COMMAND_FIT_TO_HOOP, UI_ICON_FIT_HOOP, false},
+            {COMMAND_TOGGLE_GRID, UI_ICON_GRID, state->show_grid},
+            {COMMAND_TOGGLE_JUMPS, UI_ICON_JUMPS, state->show_jumps},
+            {COMMAND_TOGGLE_LOCKS, UI_ICON_LOCK, state->show_locks},
+            {COMMAND_OPTIMIZE_CROSS_ROUTE, UI_ICON_OPTIMIZE_ROUTE, state->selected_segment_count > 0U},
+            {COMMAND_ADD_COLOR_BLOCK, UI_ICON_ADD_COLOR, false},
+            {COMMAND_MERGE_COLORS, UI_ICON_MERGE_COLORS, false}
+        };
+        for (size_t col_index = 0U; col_index < 8U; col_index += 1U) {
+            const int32_t btn_x = prop_x + (int32_t)col_index * (col_u + prop_gap);
+            int32_t btn_w = col_u;
+            if (col_index == 7U) {
+                btn_w = (prop_x + inner_w) - btn_x;
+            }
+            add_button_to_list(layout.prop_buttons, &layout.prop_button_count, MAX_PROP_BUTTONS, btn_x, prop_y, btn_w, row_h, action_row[col_index].cmd, "", action_row[col_index].active, false, false, false, false, no_swatch);
+            set_last_button_icon(layout.prop_buttons, layout.prop_button_count, action_row[col_index].icon, true, false);
+        }
         prop_y += row_step + scale_ui_px(ui_scale, 4);
 
-        const int32_t list_pad = scale_ui_px(ui_scale, 6);
-        int32_t list_height = (middle_top + middle_height) - prop_y - list_pad;
+        int32_t list_height = (middle_top + middle_height) - prop_y - prop_pad;
         if (list_height < 0) {
             list_height = 0;
         }
         layout.colors_list_rect = (UiRect){
-            layout.right_panel.x + list_pad,
+            prop_x,
             prop_y,
-            layout.right_panel.width - 2 * list_pad,
+            inner_w,
             list_height
         };
     }
@@ -2461,7 +2479,7 @@ StripModalLayout compute_strip_modal_layout(
     add_button_to_list(layout.buttons, &layout.button_count, MAX_STRIP_BUTTONS, cursor_x, row_two_y, scale_ui_px(ui_scale, 120), btn_h, STRIP_CMD_PICK_COLOR, value_text, false, false, false, false, true, janome_palette[active_color]);
     cursor_x += scale_ui_px(ui_scale, 126);
 
-    const int32_t strip_icon_gap = scale_ui_px(ui_scale, 6);
+    const int32_t strip_icon_gap = scale_ui_px(ui_scale, 4);
     add_button_to_list(layout.buttons, &layout.button_count, MAX_STRIP_BUTTONS, cursor_x, row_two_y, btn_h, btn_h, STRIP_CMD_CLEAR, "", false, false, false, false, false, no_swatch);
     set_last_button_icon(layout.buttons, layout.button_count, UI_ICON_DELETE, true, false);
     cursor_x += btn_h + strip_icon_gap;
@@ -2474,21 +2492,19 @@ StripModalLayout compute_strip_modal_layout(
     add_button_to_list(layout.buttons, &layout.button_count, MAX_STRIP_BUTTONS, cursor_x, row_two_y, btn_h, btn_h, STRIP_CMD_UNDO, "", false, false, false, false, false, no_swatch);
     set_last_button_icon(layout.buttons, layout.button_count, UI_ICON_UNDO, true, state->strip_history.state_count == 0U);
 
-    const int32_t footer_btn_h = scale_ui_px(ui_scale, 30);
-    const int32_t footer_y = layout.modal_top + layout.modal_height - scale_ui_px(ui_scale, 40);
+    const int32_t footer_btn_h = scale_ui_px(ui_scale, 28);
+    const int32_t footer_btn_w = scale_ui_px(ui_scale, 112);
+    const int32_t footer_y = layout.modal_top + layout.modal_height - scale_ui_px(ui_scale, 38);
     const int32_t footer_gap = scale_ui_px(ui_scale, 8);
-    const int32_t close_w = scale_ui_px(ui_scale, 102);
-    const int32_t save_as_w = scale_ui_px(ui_scale, 118);
-    const int32_t insert_w = scale_ui_px(ui_scale, 108);
-    const int32_t close_x = layout.modal_left + layout.modal_width - pad_12 - close_w;
-    const int32_t save_as_x = close_x - footer_gap - save_as_w;
-    const int32_t insert_x = save_as_x - footer_gap - insert_w;
+    const int32_t close_x = layout.modal_left + layout.modal_width - pad_12 - footer_btn_w;
+    const int32_t save_as_x = close_x - footer_gap - footer_btn_w;
+    const int32_t insert_x = save_as_x - footer_gap - footer_btn_w;
 
-    add_button_to_list(layout.buttons, &layout.button_count, MAX_STRIP_BUTTONS, insert_x, footer_y, insert_w, footer_btn_h, STRIP_CMD_INSERT, "Insert", false, true, false, false, false, no_swatch);
+    add_button_to_list(layout.buttons, &layout.button_count, MAX_STRIP_BUTTONS, insert_x, footer_y, footer_btn_w, footer_btn_h, STRIP_CMD_INSERT, "Insert", false, true, false, false, false, no_swatch);
     set_last_button_icon(layout.buttons, layout.button_count, UI_ICON_CHECK, false, false);
-    add_button_to_list(layout.buttons, &layout.button_count, MAX_STRIP_BUTTONS, save_as_x, footer_y, save_as_w, footer_btn_h, STRIP_CMD_SAVE_AS, "SaveAs", false, false, false, false, false, no_swatch);
+    add_button_to_list(layout.buttons, &layout.button_count, MAX_STRIP_BUTTONS, save_as_x, footer_y, footer_btn_w, footer_btn_h, STRIP_CMD_SAVE_AS, "SaveAs", false, false, false, false, false, no_swatch);
     set_last_button_icon(layout.buttons, layout.button_count, UI_ICON_SAVE_AS, false, false);
-    add_button_to_list(layout.buttons, &layout.button_count, MAX_STRIP_BUTTONS, close_x, footer_y, close_w, footer_btn_h, STRIP_CMD_CLOSE, "Close", false, false, false, false, false, no_swatch);
+    add_button_to_list(layout.buttons, &layout.button_count, MAX_STRIP_BUTTONS, close_x, footer_y, footer_btn_w, footer_btn_h, STRIP_CMD_CLOSE, "Close", false, false, false, false, false, no_swatch);
     set_last_button_icon(layout.buttons, layout.button_count, UI_ICON_CROSS_CLOSE, false, false);
 
     const int32_t panes_top = row_two_y + scale_ui_px(ui_scale, 38);
@@ -2869,7 +2885,7 @@ static void render_start_screen(PixelCanvas *canvas, const EditorState *state) {
         layout.card_top,
         layout.card_width,
         layout.card_height,
-        pack_rgb_pixel(36U, 40U, 48U)
+        UI_COLOR_CHROME_BG
     );
     draw_rectangle_outline(
         canvas,
@@ -2877,7 +2893,7 @@ static void render_start_screen(PixelCanvas *canvas, const EditorState *state) {
         layout.card_top,
         layout.card_width,
         layout.card_height,
-        pack_rgb_pixel(110U, 148U, 204U),
+        UI_COLOR_CHROME_BORDER,
         0
     );
 
@@ -2887,7 +2903,7 @@ static void render_start_screen(PixelCanvas *canvas, const EditorState *state) {
         layout.card_width - scale_ui_px(ui_scale, 24),
         scale_ui_px(ui_scale, 44)
     };
-    draw_ui_text_centered(canvas, &state->ui_font, title_rect, "embroidery-studio", pack_rgb_pixel(242U, 246U, 252U));
+    draw_ui_text_centered(canvas, &state->ui_font, title_rect, "embroidery-studio", UI_COLOR_BTN_HOVER_FG);
 
     draw_ui_button(canvas, &state->ui_font, &layout.open_button, state->mouse_screen_x, state->mouse_screen_y);
     draw_ui_button(canvas, &state->ui_font, &layout.strip_button, state->mouse_screen_x, state->mouse_screen_y);
@@ -2903,7 +2919,7 @@ static void render_start_screen(PixelCanvas *canvas, const EditorState *state) {
         &state->ui_font,
         hint_rect,
         "Drop .jef .pes .pec .dst or Ctrl+O",
-        pack_rgb_pixel(174U, 188U, 206U)
+        UI_COLOR_TEXT_MUTED
     );
 }
 
@@ -2915,7 +2931,7 @@ static void render_top_bar(PixelCanvas *canvas, const EditorState *state, const 
         layout->top_bar.y,
         layout->top_bar.width,
         layout->top_bar.height,
-        pack_rgb_pixel(28U, 31U, 38U)
+        UI_COLOR_CHROME_BG_DARK
     );
     draw_line_clipped(
         canvas,
@@ -2923,7 +2939,7 @@ static void render_top_bar(PixelCanvas *canvas, const EditorState *state, const 
         layout->top_bar.height - 1,
         layout->top_bar.width,
         layout->top_bar.height - 1,
-        pack_rgb_pixel(70U, 76U, 88U),
+        UI_COLOR_CHROME_BORDER,
         0
     );
     for (size_t button_index = 0U; button_index < layout->top_button_count; button_index += 1U) {
@@ -2949,9 +2965,9 @@ static void render_top_bar(PixelCanvas *canvas, const EditorState *state, const 
             }
             canvas->clip_min_x = title_left;
             canvas->clip_max_x = title_right;
-            uint32_t badge_color = pack_rgb_pixel(176U, 192U, 212U);
+            uint32_t badge_color = UI_COLOR_TEXT_MUTED;
             if (state->is_dirty) {
-                badge_color = pack_rgb_pixel(255U, 214U, 118U);
+                badge_color = UI_COLOR_ACCENT_BORDER;
             }
             draw_ui_text_vcentered(
                 canvas,
@@ -2974,7 +2990,7 @@ static void render_left_tool_rail(PixelCanvas *canvas, const EditorState *state,
         layout->left_rail.y,
         layout->left_rail.width,
         layout->left_rail.height,
-        pack_rgb_pixel(32U, 35U, 42U)
+        UI_COLOR_CHROME_BG
     );
     draw_line_clipped(
         canvas,
@@ -2982,7 +2998,7 @@ static void render_left_tool_rail(PixelCanvas *canvas, const EditorState *state,
         layout->left_rail.y,
         layout->left_rail.width - 1,
         layout->left_rail.y + layout->left_rail.height,
-        pack_rgb_pixel(70U, 76U, 88U),
+        UI_COLOR_CHROME_BORDER,
         0
     );
     for (size_t button_index = 0U; button_index < layout->rail_button_count; button_index += 1U) {
@@ -2996,8 +3012,8 @@ static void render_right_panel(PixelCanvas *canvas, const EditorState *state, co
     }
     const double ui_scale = effective_ui_scale(state);
     const UiRect panel = layout->right_panel;
-    draw_filled_rectangle(canvas, panel.x, panel.y, panel.width, panel.height, pack_rgb_pixel(34U, 37U, 44U));
-    draw_line_clipped(canvas, panel.x, panel.y, panel.x, panel.y + panel.height, pack_rgb_pixel(70U, 76U, 88U), 0);
+    draw_filled_rectangle(canvas, panel.x, panel.y, panel.width, panel.height, UI_COLOR_CHROME_BG);
+    draw_line_clipped(canvas, panel.x, panel.y, panel.x, panel.y + panel.height, UI_COLOR_CHROME_BORDER, 0);
 
     for (size_t button_index = 0U; button_index < layout->prop_button_count; button_index += 1U) {
         draw_ui_button(canvas, &state->ui_font, &layout->prop_buttons[button_index], state->mouse_screen_x, state->mouse_screen_y);
@@ -3006,11 +3022,11 @@ static void render_right_panel(PixelCanvas *canvas, const EditorState *state, co
     const UiRect list_rect = layout->colors_list_rect;
     draw_line_clipped(
         canvas,
-        panel.x + scale_ui_px(ui_scale, 6),
+        list_rect.x,
         list_rect.y - scale_ui_px(ui_scale, 4),
-        panel.x + panel.width - scale_ui_px(ui_scale, 6),
+        list_rect.x + list_rect.width,
         list_rect.y - scale_ui_px(ui_scale, 4),
-        pack_rgb_pixel(64U, 70U, 82U),
+        UI_COLOR_CHROME_BORDER,
         0
     );
 
@@ -3030,11 +3046,11 @@ static void render_right_panel(PixelCanvas *canvas, const EditorState *state, co
         draw_ui_text_vcentered(
             canvas,
             &state->ui_font,
-            list_rect.x + scale_ui_px(ui_scale, 12),
+            list_rect.x + scale_ui_px(ui_scale, 8),
             list_rect.y,
             row_height,
             "No colors",
-            pack_rgb_pixel(146U, 154U, 168U)
+            UI_COLOR_TEXT_MUTED
         );
         reset_canvas_clip(canvas);
         return;
@@ -3060,16 +3076,16 @@ static void render_right_panel(PixelCanvas *canvas, const EditorState *state, co
 
         const ColorBlock block = state->design.blocks[block_index];
         const bool is_active = (block_index == state->active_color_block_index);
-        uint32_t row_background = pack_rgb_pixel(42U, 46U, 54U);
+        uint32_t row_background = pack_rgb_pixel(30U, 30U, 30U);
         if (is_active) {
-            row_background = pack_rgb_pixel(54U, 82U, 118U);
+            row_background = pack_rgb_pixel(42U, 42U, 42U);
         }
-        draw_filled_rectangle(canvas, list_rect.x + 2, row_y + 2, list_rect.width - 4, row_height - 4, row_background);
+        draw_filled_rectangle(canvas, list_rect.x, row_y + 2, list_rect.width, row_height - 4, row_background);
         if (is_active) {
-            draw_rectangle_outline(canvas, list_rect.x + 2, row_y + 2, list_rect.width - 4, row_height - 4, pack_rgb_pixel(128U, 190U, 255U), 0);
+            draw_rectangle_outline(canvas, list_rect.x, row_y + 2, list_rect.width, row_height - 4, pack_rgb_pixel(204U, 204U, 204U), 0);
         }
 
-        const int32_t swatch_x = list_rect.x + pad_6;
+        const int32_t swatch_x = list_rect.x + pad_4;
         const int32_t swatch_y = row_y + (row_height - swatch_size) / 2;
         draw_filled_rectangle(
             canvas,
@@ -3079,13 +3095,13 @@ static void render_right_panel(PixelCanvas *canvas, const EditorState *state, co
             swatch_size,
             pack_rgb_pixel(block.display_color.red, block.display_color.green, block.display_color.blue)
         );
-        draw_rectangle_outline(canvas, swatch_x, swatch_y, swatch_size, swatch_size, pack_rgb_pixel(232U, 236U, 242U), 0);
+        draw_rectangle_outline(canvas, swatch_x, swatch_y, swatch_size, swatch_size, UI_COLOR_BTN_FG, 0);
 
         char label[32] = {};
         (void)snprintf(label, sizeof(label), "%02zu:%02u", block_index + 1U, (unsigned int)block.janome_color_index);
-        uint32_t label_color = pack_rgb_pixel(240U, 242U, 248U);
+        uint32_t label_color = UI_COLOR_READOUT_FG;
         if (!block.enabled) {
-            label_color = pack_rgb_pixel(124U, 130U, 140U);
+            label_color = UI_COLOR_BTN_DISABLED_FG;
         }
         const int32_t saved_clip_max_x = canvas->clip_max_x;
         if (buttons_start_x - pad_4 < canvas->clip_max_x) {
@@ -3117,20 +3133,20 @@ static void render_right_panel(PixelCanvas *canvas, const EditorState *state, co
                 btn_size,
                 btn_size
             );
-            uint32_t button_background = pack_rgb_pixel(52U, 56U, 65U);
-            uint32_t button_border = pack_rgb_pixel(82U, 88U, 100U);
-            uint32_t icon_color = pack_rgb_pixel(224U, 228U, 236U);
+            uint32_t button_background = UI_COLOR_BTN_BG;
+            uint32_t button_border = UI_COLOR_BTN_BORDER;
+            uint32_t icon_color = UI_COLOR_BTN_FG;
             UiIconKind icon_kind = row_icons[action_index];
             if (action_index == 0 && !block.enabled) {
-                button_background = pack_rgb_pixel(40U, 43U, 50U);
-                button_border = pack_rgb_pixel(64U, 69U, 78U);
+                button_background = UI_COLOR_BTN_DISABLED_BG;
+                button_border = UI_COLOR_BTN_DISABLED_BORDER;
                 icon_kind = UI_ICON_EYE_CLOSED;
-                icon_color = pack_rgb_pixel(128U, 136U, 148U);
+                icon_color = UI_COLOR_BTN_DISABLED_FG;
             }
             if (hovered) {
-                button_background = pack_rgb_pixel(68U, 74U, 86U);
-                button_border = pack_rgb_pixel(144U, 156U, 176U);
-                icon_color = pack_rgb_pixel(246U, 248U, 252U);
+                button_background = UI_COLOR_BTN_HOVER_BG;
+                button_border = UI_COLOR_BTN_HOVER_BORDER;
+                icon_color = UI_COLOR_BTN_HOVER_FG;
             }
             draw_filled_rectangle(canvas, button_x, button_y, btn_size, btn_size, button_background);
             draw_rectangle_outline(canvas, button_x, button_y, btn_size, btn_size, button_border, 0);
@@ -3154,25 +3170,25 @@ static void render_bottom_bar(
     const UiRect bar = layout->bottom_bar;
     const int32_t half_h = bar.height / 2;
     const int32_t pad_8 = scale_ui_px(ui_scale, 8);
-    draw_filled_rectangle(canvas, bar.x, bar.y, bar.width, bar.height, pack_rgb_pixel(26U, 29U, 35U));
-    draw_line_clipped(canvas, 0, bar.y, bar.width, bar.y, pack_rgb_pixel(70U, 76U, 88U), 0);
+    draw_filled_rectangle(canvas, bar.x, bar.y, bar.width, bar.height, UI_COLOR_CHROME_BG_DARK);
+    draw_line_clipped(canvas, 0, bar.y, bar.width, bar.y, UI_COLOR_CHROME_BORDER, 0);
 
     char sim_label[24] = {};
     (void)snprintf(sim_label, sizeof(sim_label), "Sim:%3d%%", (int)llround(state->simulator_percent));
-    draw_ui_text_vcentered(canvas, &state->ui_font, pad_8, bar.y, half_h, sim_label, pack_rgb_pixel(204U, 222U, 246U));
+    draw_ui_text_vcentered(canvas, &state->ui_font, pad_8, bar.y, half_h, sim_label, UI_COLOR_READOUT_FG);
 
     const UiRect track = layout->slider_track;
     if (track.width >= scale_ui_px(ui_scale, 40)) {
         const int32_t track_bar_h = scale_ui_px(ui_scale, 10);
         const int32_t bar_y = track.y + (track.height - track_bar_h) / 2;
         const int32_t knob_w = scale_ui_px(ui_scale, 12);
-        draw_filled_rectangle(canvas, track.x, bar_y, track.width, track_bar_h, pack_rgb_pixel(54U, 60U, 72U));
+        draw_filled_rectangle(canvas, track.x, bar_y, track.width, track_bar_h, UI_COLOR_BTN_BG);
         const int32_t fill_w = (int32_t)llround((double)track.width * (state->simulator_percent / 100.0));
-        draw_filled_rectangle(canvas, track.x, bar_y, fill_w, track_bar_h, pack_rgb_pixel(56U, 146U, 232U));
-        draw_rectangle_outline(canvas, track.x, bar_y, track.width, track_bar_h, pack_rgb_pixel(104U, 116U, 136U), 0);
+        draw_filled_rectangle(canvas, track.x, bar_y, fill_w, track_bar_h, pack_rgb_pixel(196U, 196U, 196U));
+        draw_rectangle_outline(canvas, track.x, bar_y, track.width, track_bar_h, UI_COLOR_BTN_BORDER, 0);
         const int32_t knob_x = track.x + fill_w - knob_w / 2;
-        draw_filled_rectangle(canvas, knob_x, track.y, knob_w, track.height, pack_rgb_pixel(236U, 242U, 250U));
-        draw_rectangle_outline(canvas, knob_x, track.y, knob_w, track.height, pack_rgb_pixel(32U, 88U, 152U), 0);
+        draw_filled_rectangle(canvas, knob_x, track.y, knob_w, track.height, pack_rgb_pixel(236U, 236U, 236U));
+        draw_rectangle_outline(canvas, knob_x, track.y, knob_w, track.height, UI_COLOR_BTN_HOVER_BORDER, 0);
     }
 
     int32_t overflow_x = 0;
@@ -3207,7 +3223,7 @@ static void render_bottom_bar(
     if (metrics_x < min_metrics_x) {
         metrics_x = min_metrics_x;
     }
-    uint32_t metrics_color = pack_rgb_pixel(224U, 230U, 240U);
+    uint32_t metrics_color = UI_COLOR_READOUT_FG;
     if (out_of_hoop) {
         metrics_color = pack_rgb_pixel(255U, 152U, 152U);
     }
@@ -3259,10 +3275,10 @@ static void render_bottom_bar(
     canvas->clip_min_x = pad_8;
     canvas->clip_max_x = status_max_x;
     const char *bottom_status = state->status_message;
-    uint32_t bottom_status_color = pack_rgb_pixel(154U, 214U, 255U);
+    uint32_t bottom_status_color = UI_COLOR_TEXT_MUTED;
     if (tooltip_status_hint != nullptr && tooltip_status_hint[0] != '\0') {
         bottom_status = tooltip_status_hint;
-        bottom_status_color = pack_rgb_pixel(224U, 238U, 255U);
+        bottom_status_color = UI_COLOR_BTN_HOVER_FG;
     }
     draw_ui_text_vcentered(canvas, &state->ui_font, pad_8, row2_y, row2_h, bottom_status, bottom_status_color);
     reset_canvas_clip(canvas);
@@ -3376,6 +3392,18 @@ static bool lookup_command_tooltip(
                 *title_out = "View: Thread (T)";
             }
             *hint_out = "View Mode (T): cycle Thread, Blocks, and Line stitch preview";
+            return true;
+        case COMMAND_CYCLE_CANVAS_BG:
+            if (state != nullptr && state->canvas_bg == CANVAS_BG_LINEN) {
+                *title_out = "Canvas: Linen (B)";
+            } else if (state != nullptr && state->canvas_bg == CANVAS_BG_GRAY) {
+                *title_out = "Canvas: Gray (B)";
+            } else if (state != nullptr && state->canvas_bg == CANVAS_BG_DARK) {
+                *title_out = "Canvas: Dark (B)";
+            } else {
+                *title_out = "Canvas: White (B)";
+            }
+            *hint_out = "Canvas Background (B): cycle White, Linen, Gray, and Dark canvas";
             return true;
         case COMMAND_TOGGLE_DROP_MODE:
             if (state != nullptr && state->drop_merge_mode) {
@@ -3559,10 +3587,9 @@ bool resolve_editor_tooltip(
         const int32_t row_height = scale_ui_px(ui_scale, COLOR_ROW_HEIGHT);
         const int32_t btn_size = scale_ui_px(ui_scale, COLOR_ROW_BTN_SIZE);
         const int32_t btn_gap = scale_ui_px(ui_scale, COLOR_ROW_BTN_GAP);
-        const int32_t pad_4 = scale_ui_px(ui_scale, 4);
         const int32_t buttons_total_w = 5 * btn_size + 4 * btn_gap;
         const int32_t buttons_start_x =
-            layout->colors_list_rect.x + layout->colors_list_rect.width - pad_4 - buttons_total_w;
+            layout->colors_list_rect.x + layout->colors_list_rect.width - scale_ui_px(ui_scale, 4) - buttons_total_w;
         const int32_t scroll_offset = effective_color_scroll_offset(state, layout);
         const int32_t relative_y = mouse_y - layout->colors_list_rect.y + scroll_offset;
         if (relative_y >= 0 && row_height > 0) {
@@ -3687,10 +3714,10 @@ static void render_editor_tooltip(
         canvas->height
     );
     reset_canvas_clip(canvas);
-    draw_filled_rectangle(canvas, tip.x, tip.y, tip.width, tip.height, pack_rgb_pixel(20U, 24U, 31U));
-    draw_rectangle_outline(canvas, tip.x, tip.y, tip.width, tip.height, pack_rgb_pixel(132U, 174U, 232U), 0);
+    draw_filled_rectangle(canvas, tip.x, tip.y, tip.width, tip.height, UI_COLOR_CHROME_BG_DARK);
+    draw_rectangle_outline(canvas, tip.x, tip.y, tip.width, tip.height, UI_COLOR_BTN_HOVER_BORDER, 0);
     const UiRect text_rect = {tip.x + 2, tip.y + 1, tip.width - 4, tip.height - 2};
-    draw_ui_text_centered(canvas, &state->ui_font, text_rect, title, pack_rgb_pixel(242U, 246U, 252U));
+    draw_ui_text_centered(canvas, &state->ui_font, text_rect, title, UI_COLOR_BTN_HOVER_FG);
 }
 
 static void render_palette_modal(PixelCanvas *canvas, EditorState *state) {
@@ -3699,10 +3726,10 @@ static void render_palette_modal(PixelCanvas *canvas, EditorState *state) {
     }
     const double ui_scale = effective_ui_scale(state);
 
-    draw_blended_rectangle(canvas, 0, 0, canvas->width, canvas->height, 10U, 12U, 16U, 165U);
+    draw_blended_rectangle(canvas, 0, 0, canvas->width, canvas->height, 10U, 10U, 10U, 175U);
     const PaletteModalLayout layout = compute_palette_modal_layout(state, canvas->width, canvas->height);
-    draw_filled_rectangle(canvas, layout.modal_left, layout.modal_top, layout.modal_width, layout.modal_height, pack_rgb_pixel(36U, 40U, 48U));
-    draw_rectangle_outline(canvas, layout.modal_left, layout.modal_top, layout.modal_width, layout.modal_height, pack_rgb_pixel(130U, 170U, 224U), 0);
+    draw_filled_rectangle(canvas, layout.modal_left, layout.modal_top, layout.modal_width, layout.modal_height, UI_COLOR_CHROME_BG);
+    draw_rectangle_outline(canvas, layout.modal_left, layout.modal_top, layout.modal_width, layout.modal_height, UI_COLOR_BTN_HOVER_BORDER, 0);
 
     draw_ui_text_vcentered(
         canvas,
@@ -3711,7 +3738,7 @@ static void render_palette_modal(PixelCanvas *canvas, EditorState *state) {
         layout.modal_top,
         scale_ui_px(ui_scale, 46),
         "JEF 79-Color Palette (Esc)",
-        pack_rgb_pixel(245U, 248U, 252U)
+        UI_COLOR_BTN_HOVER_FG
     );
 
     state->hovered_palette_index = -1;
@@ -3798,10 +3825,10 @@ static void render_strip_modal(PixelCanvas *canvas, const EditorState *state) {
     }
     const double ui_scale = effective_ui_scale(state);
 
-    draw_blended_rectangle(canvas, 0, 0, canvas->width, canvas->height, 10U, 12U, 16U, 175U);
+    draw_blended_rectangle(canvas, 0, 0, canvas->width, canvas->height, 10U, 10U, 10U, 175U);
     const StripModalLayout layout = compute_strip_modal_layout(state, canvas->width, canvas->height);
-    draw_filled_rectangle(canvas, layout.modal_left, layout.modal_top, layout.modal_width, layout.modal_height, pack_rgb_pixel(34U, 38U, 46U));
-    draw_rectangle_outline(canvas, layout.modal_left, layout.modal_top, layout.modal_width, layout.modal_height, pack_rgb_pixel(124U, 176U, 232U), 0);
+    draw_filled_rectangle(canvas, layout.modal_left, layout.modal_top, layout.modal_width, layout.modal_height, UI_COLOR_CHROME_BG);
+    draw_rectangle_outline(canvas, layout.modal_left, layout.modal_top, layout.modal_width, layout.modal_height, UI_COLOR_BTN_HOVER_BORDER, 0);
 
     draw_ui_text_vcentered(
         canvas,
@@ -3810,7 +3837,7 @@ static void render_strip_modal(PixelCanvas *canvas, const EditorState *state) {
         layout.modal_top,
         scale_ui_px(ui_scale, 40),
         "Strip Designer (LMB draw, RMB erase)",
-        pack_rgb_pixel(242U, 246U, 252U)
+        UI_COLOR_BTN_HOVER_FG
     );
 
     for (size_t button_index = 0U; button_index < layout.button_count; button_index += 1U) {
@@ -3895,8 +3922,8 @@ static void render_strip_modal(PixelCanvas *canvas, const EditorState *state) {
     const double final_height_mm = (double)(total_rows * state->strip_pattern.pitch_units) * 0.1;
     char summary[96] = {};
     (void)snprintf(summary, sizeof(summary), "%.1fx%.1fmm (%dx%d)", final_width_mm, final_height_mm, total_columns, total_rows);
-    const int32_t footer_y = layout.modal_top + layout.modal_height - scale_ui_px(ui_scale, 40);
-    const int32_t footer_h = scale_ui_px(ui_scale, 30);
+    const int32_t footer_y = layout.modal_top + layout.modal_height - scale_ui_px(ui_scale, 38);
+    const int32_t footer_h = scale_ui_px(ui_scale, 28);
     const int32_t summary_x = layout.modal_left + scale_ui_px(ui_scale, 12);
     if (layout.button_count >= 3U) {
         const int32_t insert_left = layout.buttons[layout.button_count - 3U].left_x - scale_ui_px(ui_scale, 8);
@@ -3905,7 +3932,7 @@ static void render_strip_modal(PixelCanvas *canvas, const EditorState *state) {
             canvas->clip_max_x = insert_left;
         }
     }
-    draw_ui_text_vcentered(canvas, &state->ui_font, summary_x, footer_y, footer_h, summary, pack_rgb_pixel(204U, 232U, 255U));
+    draw_ui_text_vcentered(canvas, &state->ui_font, summary_x, footer_y, footer_h, summary, UI_COLOR_READOUT_FG);
     reset_canvas_clip(canvas);
 
     for (size_t button_index = 0U; button_index < layout.button_count; button_index += 1U) {
@@ -3948,10 +3975,10 @@ static void render_scale_modal(PixelCanvas *canvas, const EditorState *state) {
     }
     const double ui_scale = effective_ui_scale(state);
 
-    draw_blended_rectangle(canvas, 0, 0, canvas->width, canvas->height, 10U, 12U, 16U, 175U);
+    draw_blended_rectangle(canvas, 0, 0, canvas->width, canvas->height, 10U, 10U, 10U, 175U);
     const ScaleModalLayout layout = compute_scale_modal_layout(state, canvas->width, canvas->height);
-    draw_filled_rectangle(canvas, layout.modal_left, layout.modal_top, layout.modal_width, layout.modal_height, pack_rgb_pixel(34U, 38U, 46U));
-    draw_rectangle_outline(canvas, layout.modal_left, layout.modal_top, layout.modal_width, layout.modal_height, pack_rgb_pixel(124U, 176U, 232U), 0);
+    draw_filled_rectangle(canvas, layout.modal_left, layout.modal_top, layout.modal_width, layout.modal_height, UI_COLOR_CHROME_BG);
+    draw_rectangle_outline(canvas, layout.modal_left, layout.modal_top, layout.modal_width, layout.modal_height, UI_COLOR_BTN_HOVER_BORDER, 0);
 
     const int32_t pad = scale_ui_px(ui_scale, 16);
     const int32_t inner_w = layout.modal_width - 2 * pad;
@@ -3962,7 +3989,7 @@ static void render_scale_modal(PixelCanvas *canvas, const EditorState *state) {
         layout.modal_top,
         scale_ui_px(ui_scale, 40),
         "Scale Design (Proportional | Enter/Esc)",
-        pack_rgb_pixel(242U, 246U, 252U)
+        UI_COLOR_BTN_HOVER_FG
     );
 
     double current_w_mm = 0.0;
@@ -4023,8 +4050,8 @@ static void render_scale_modal(PixelCanvas *canvas, const EditorState *state) {
     /* Live quantized result and hoop-fit preview box. */
     const int32_t preview_top = row_one_y + 4 * row_step + scale_ui_px(ui_scale, 12);
     const int32_t preview_h = scale_ui_px(ui_scale, 64);
-    draw_filled_rectangle(canvas, layout.modal_left + pad, preview_top, inner_w, preview_h, pack_rgb_pixel(24U, 28U, 34U));
-    draw_rectangle_outline(canvas, layout.modal_left + pad, preview_top, inner_w, preview_h, pack_rgb_pixel(78U, 88U, 104U), 0);
+    draw_filled_rectangle(canvas, layout.modal_left + pad, preview_top, inner_w, preview_h, UI_COLOR_READOUT_BG);
+    draw_rectangle_outline(canvas, layout.modal_left + pad, preview_top, inner_w, preview_h, UI_COLOR_READOUT_BORDER, 0);
 
     double effective_scale = state->scale_modal_percent / 100.0;
     int32_t target_pitch = state->grid.cross_pitch_units;
@@ -4342,10 +4369,10 @@ static void render_box_selection_overlay(
         if (badge_x + badge_w > viewport.left + viewport.width - badge_gap) {
             badge_x = viewport.left + viewport.width - badge_w - badge_gap;
         }
-        draw_filled_rectangle(canvas, badge_x, badge_y, badge_w, badge_h, pack_rgb_pixel(22U, 26U, 34U));
+        draw_filled_rectangle(canvas, badge_x, badge_y, badge_w, badge_h, UI_COLOR_CHROME_BG_DARK);
         draw_rectangle_outline(canvas, badge_x, badge_y, badge_w, badge_h, pack_rgb_pixel(tint_red, tint_green, tint_blue), 0);
         const UiRect badge_rect = {badge_x, badge_y, badge_w, badge_h};
-        draw_ui_text_centered(canvas, &state->ui_font, badge_rect, badge_text, pack_rgb_pixel(242U, 246U, 252U));
+        draw_ui_text_centered(canvas, &state->ui_font, badge_rect, badge_text, UI_COLOR_BTN_HOVER_FG);
     }
 }
 
@@ -4381,6 +4408,7 @@ static uint64_t compute_view_signature(const EditorState *state, size_t max_visi
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->grid.grid_origin_x);
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)(uint32_t)state->grid.grid_origin_y);
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->view_mode);
+    hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->canvas_bg);
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->thread_thickness_index);
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->show_grid);
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->show_jumps);
@@ -4407,6 +4435,7 @@ static uint64_t compute_ui_chrome_signature(
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->right_panel_collapsed);
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->active_tool);
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->view_mode);
+    hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->canvas_bg);
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->thread_thickness_index);
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->show_grid);
     hash_value = fnv1a_mix_u64(hash_value, (uint64_t)state->show_jumps);
@@ -4651,10 +4680,10 @@ void render_editor_frame(PixelCanvas *canvas, EditorState *state) {
             viewport.top,
             viewport.width,
             viewport.height,
-            pack_rgb_pixel(245U, 246U, 248U)
+            get_canvas_bg_packed_color(state->canvas_bg)
         );
-        draw_cross_grid_background(canvas, viewport, state->camera, state->grid, state->show_grid);
-        draw_hoop_overlay(canvas, viewport, state->camera, &state->design, state->hoop_preset_index, state->hoop_rotated);
+        draw_cross_grid_background_for_bg(canvas, viewport, state->camera, state->grid, state->show_grid, state->canvas_bg);
+        draw_hoop_overlay_for_bg(canvas, viewport, state->camera, &state->design, state->hoop_preset_index, state->hoop_rotated, state->canvas_bg);
         render_start_screen(canvas, state);
         union_overlay_rect(&has_dirty, &dirty_min_x, &dirty_min_y, &dirty_max_x, &dirty_max_y, 0, 0, canvas->width, canvas->height);
     } else {
@@ -4663,6 +4692,7 @@ void render_editor_frame(PixelCanvas *canvas, EditorState *state) {
             .camera = state->camera,
             .grid = state->grid,
             .view_mode = state->view_mode,
+            .canvas_bg = state->canvas_bg,
             .thread_thickness_index = state->thread_thickness_index,
             .show_jumps = state->show_jumps,
             .show_locks = state->show_locks,
@@ -4751,10 +4781,10 @@ void render_editor_frame(PixelCanvas *canvas, EditorState *state) {
                 viewport.top,
                 viewport.width,
                 viewport.height,
-                pack_rgb_pixel(245U, 246U, 248U)
+                get_canvas_bg_packed_color(state->canvas_bg)
             );
-            draw_cross_grid_background(canvas, viewport, state->camera, state->grid, state->show_grid);
-            draw_hoop_overlay(canvas, viewport, state->camera, &state->design, state->hoop_preset_index, state->hoop_rotated);
+            draw_cross_grid_background_for_bg(canvas, viewport, state->camera, state->grid, state->show_grid, state->canvas_bg);
+            draw_hoop_overlay_for_bg(canvas, viewport, state->camera, &state->design, state->hoop_preset_index, state->hoop_rotated, state->canvas_bg);
             if (state->design.chain_count > 0U) {
                 render_design_chains(canvas, &state->design, &main_params);
             }
@@ -4910,10 +4940,10 @@ void render_editor_frame(PixelCanvas *canvas, EditorState *state) {
             if (badge_x + badge_w > viewport.left + viewport.width - badge_gap) {
                 badge_x = viewport.left + viewport.width - badge_w - badge_gap;
             }
-            draw_filled_rectangle(canvas, badge_x, badge_y, badge_w, badge_h, pack_rgb_pixel(22U, 26U, 34U));
+            draw_filled_rectangle(canvas, badge_x, badge_y, badge_w, badge_h, UI_COLOR_CHROME_BG_DARK);
             draw_rectangle_outline(canvas, badge_x, badge_y, badge_w, badge_h, outline_color, 0);
             const UiRect badge_rect = {badge_x, badge_y, badge_w, badge_h};
-            draw_ui_text_centered(canvas, &state->ui_font, badge_rect, delta_badge, pack_rgb_pixel(242U, 246U, 252U));
+            draw_ui_text_centered(canvas, &state->ui_font, badge_rect, delta_badge, UI_COLOR_BTN_HOVER_FG);
             union_overlay_rect(
                 &has_curr_overlay,
                 &curr_min_x,
@@ -4934,6 +4964,7 @@ void render_editor_frame(PixelCanvas *canvas, EditorState *state) {
             .camera = state->camera,
             .grid = state->grid,
             .view_mode = state->view_mode,
+            .canvas_bg = state->canvas_bg,
             .thread_thickness_index = state->thread_thickness_index,
             .show_jumps = false,
             .show_locks = false,

@@ -21,6 +21,29 @@ const char *const thread_thickness_labels[THREAD_THICKNESS_PRESET_COUNT] = {
     "Thk:0.35", "Thk:0.45", "Thk:0.60"
 };
 
+const RgbColor canvas_bg_preset_colors[CANVAS_BG_PRESET_COUNT] = {
+    {245U, 245U, 245U},
+    {221U, 211U, 194U},
+    {140U, 140U, 140U},
+    {30U, 30U, 30U}
+};
+
+const char *const canvas_bg_preset_labels[CANVAS_BG_PRESET_COUNT] = {
+    "White", "Linen", "Gray", "Dark"
+};
+
+static RgbColor get_canvas_bg_rgb(CanvasBgPreset preset) {
+    if ((size_t)preset >= CANVAS_BG_PRESET_COUNT) {
+        return canvas_bg_preset_colors[CANVAS_BG_WHITE];
+    }
+    return canvas_bg_preset_colors[(size_t)preset];
+}
+
+uint32_t get_canvas_bg_packed_color(CanvasBgPreset preset) {
+    const RgbColor bg = get_canvas_bg_rgb(preset);
+    return pack_rgb_pixel(bg.red, bg.green, bg.blue);
+}
+
 bool init_pixel_canvas(PixelCanvas *canvas, int32_t width, int32_t height) {
     *canvas = (PixelCanvas){};
     if (width <= 0 || height <= 0) {
@@ -76,23 +99,26 @@ uint32_t compute_rgb_luminance(RgbColor color) {
     return ((uint32_t)color.red * 299U + (uint32_t)color.green * 587U + (uint32_t)color.blue * 114U) / 1000U;
 }
 
-static uint32_t make_dimmed_color(RgbColor color) {
-    const uint8_t red = (uint8_t)((uint32_t)color.red / 5U + 190U);
-    const uint8_t green = (uint8_t)((uint32_t)color.green / 5U + 190U);
-    const uint8_t blue = (uint8_t)((uint32_t)color.blue / 5U + 190U);
+static uint32_t make_dimmed_color_for_bg(RgbColor color, CanvasBgPreset canvas_bg) {
+    const RgbColor bg = get_canvas_bg_rgb(canvas_bg);
+    const uint8_t red = (uint8_t)(((uint32_t)color.red * 22U + (uint32_t)bg.red * 78U) / 100U);
+    const uint8_t green = (uint8_t)(((uint32_t)color.green * 22U + (uint32_t)bg.green * 78U) / 100U);
+    const uint8_t blue = (uint8_t)(((uint32_t)color.blue * 22U + (uint32_t)bg.blue * 78U) / 100U);
     return pack_rgb_pixel(red, green, blue);
 }
 
-void compute_thread_colors(
+static void compute_thread_colors_for_bg(
     RgbColor base_rgb,
     bool dimmed,
+    CanvasBgPreset canvas_bg,
     uint32_t *core_color_out,
     uint32_t *outline_color_out
 ) {
     if (dimmed) {
-        const uint8_t core_red = (uint8_t)((uint32_t)base_rgb.red / 5U + 190U);
-        const uint8_t core_green = (uint8_t)((uint32_t)base_rgb.green / 5U + 190U);
-        const uint8_t core_blue = (uint8_t)((uint32_t)base_rgb.blue / 5U + 190U);
+        const RgbColor bg = get_canvas_bg_rgb(canvas_bg);
+        const uint8_t core_red = (uint8_t)(((uint32_t)base_rgb.red * 22U + (uint32_t)bg.red * 78U) / 100U);
+        const uint8_t core_green = (uint8_t)(((uint32_t)base_rgb.green * 22U + (uint32_t)bg.green * 78U) / 100U);
+        const uint8_t core_blue = (uint8_t)(((uint32_t)base_rgb.blue * 22U + (uint32_t)bg.blue * 78U) / 100U);
         *core_color_out = pack_rgb_pixel(core_red, core_green, core_blue);
         *outline_color_out = pack_rgb_pixel(
             (uint8_t)((uint32_t)core_red * 86U / 100U),
@@ -103,8 +129,25 @@ void compute_thread_colors(
     }
 
     const uint32_t luminance = compute_rgb_luminance(base_rgb);
-    if (luminance < 45U) {
-        /* Slightly lift very dark/black core so 1px black border separates crossing diagonals. */
+    if (luminance < 55U) {
+        if (canvas_bg == CANVAS_BG_DARK) {
+            /* Lift dark/black threads and give a subtle light-gray rim so black stays visible on Dark canvas. */
+            uint32_t lifted_red = (uint32_t)base_rgb.red + 34U;
+            uint32_t lifted_green = (uint32_t)base_rgb.green + 34U;
+            uint32_t lifted_blue = (uint32_t)base_rgb.blue + 34U;
+            if (lifted_red > 255U) {
+                lifted_red = 255U;
+            }
+            if (lifted_green > 255U) {
+                lifted_green = 255U;
+            }
+            if (lifted_blue > 255U) {
+                lifted_blue = 255U;
+            }
+            *core_color_out = pack_rgb_pixel((uint8_t)lifted_red, (uint8_t)lifted_green, (uint8_t)lifted_blue);
+            *outline_color_out = pack_rgb_pixel(112U, 112U, 112U);
+            return;
+        }
         uint32_t lifted_red = (uint32_t)base_rgb.red + 26U;
         uint32_t lifted_green = (uint32_t)base_rgb.green + 26U;
         uint32_t lifted_blue = (uint32_t)base_rgb.blue + 30U;
@@ -127,11 +170,24 @@ void compute_thread_colors(
     }
 
     *core_color_out = pack_rgb_pixel(base_rgb.red, base_rgb.green, base_rgb.blue);
+    if (luminance > 215U && (canvas_bg == CANVAS_BG_WHITE || canvas_bg == CANVAS_BG_LINEN)) {
+        *outline_color_out = pack_rgb_pixel(164U, 164U, 164U);
+        return;
+    }
     *outline_color_out = pack_rgb_pixel(
         (uint8_t)((uint32_t)base_rgb.red * 58U / 100U),
         (uint8_t)((uint32_t)base_rgb.green * 58U / 100U),
         (uint8_t)((uint32_t)base_rgb.blue * 58U / 100U)
     );
+}
+
+void compute_thread_colors(
+    RgbColor base_rgb,
+    bool dimmed,
+    uint32_t *core_color_out,
+    uint32_t *outline_color_out
+) {
+    compute_thread_colors_for_bg(base_rgb, dimmed, CANVAS_BG_WHITE, core_color_out, outline_color_out);
 }
 
 int32_t compute_thread_stroke_px(size_t thread_thickness_index, double pixels_per_unit) {
@@ -816,12 +872,13 @@ bool compute_hoop_overflow_units(
     return overflow_x > 0LL || overflow_y > 0LL;
 }
 
-void draw_cross_grid_background(
+void draw_cross_grid_background_for_bg(
     PixelCanvas *canvas,
     RenderViewport viewport,
     CameraView camera,
     CrossGridInfo grid,
-    bool show_grid
+    bool show_grid,
+    CanvasBgPreset canvas_bg
 ) {
     if (!show_grid || camera.pixels_per_unit <= 0.0 || viewport.width <= 0 || viewport.height <= 0) {
         return;
@@ -846,8 +903,18 @@ void draw_cross_grid_background(
     const int32_t world_min_y = viewport_screen_to_world_y(viewport, camera, viewport.top);
     const int32_t world_max_y = viewport_screen_to_world_y(viewport, camera, viewport.top + viewport.height);
 
-    const uint32_t minor_color = pack_rgb_pixel(226U, 229U, 234U);
-    const uint32_t major_color = pack_rgb_pixel(204U, 210U, 220U);
+    uint32_t minor_color = pack_rgb_pixel(226U, 226U, 226U);
+    uint32_t major_color = pack_rgb_pixel(198U, 198U, 198U);
+    if (canvas_bg == CANVAS_BG_LINEN) {
+        minor_color = pack_rgb_pixel(202U, 192U, 175U);
+        major_color = pack_rgb_pixel(176U, 166U, 149U);
+    } else if (canvas_bg == CANVAS_BG_GRAY) {
+        minor_color = pack_rgb_pixel(124U, 124U, 124U);
+        major_color = pack_rgb_pixel(100U, 100U, 100U);
+    } else if (canvas_bg == CANVAS_BG_DARK) {
+        minor_color = pack_rgb_pixel(44U, 44U, 44U);
+        major_color = pack_rgb_pixel(64U, 64U, 64U);
+    }
 
     const int32_t start_column = floor_divide_int32(world_min_x - grid.grid_origin_x, visual_step);
     const int32_t end_column = floor_divide_int32(world_max_x - grid.grid_origin_x, visual_step) + 1;
@@ -874,13 +941,24 @@ void draw_cross_grid_background(
     }
 }
 
-void draw_hoop_overlay(
+void draw_cross_grid_background(
+    PixelCanvas *canvas,
+    RenderViewport viewport,
+    CameraView camera,
+    CrossGridInfo grid,
+    bool show_grid
+) {
+    draw_cross_grid_background_for_bg(canvas, viewport, camera, grid, show_grid, CANVAS_BG_WHITE);
+}
+
+void draw_hoop_overlay_for_bg(
     PixelCanvas *canvas,
     RenderViewport viewport,
     CameraView camera,
     const StitchDesign *design,
     size_t hoop_preset_index,
-    bool hoop_rotated
+    bool hoop_rotated,
+    CanvasBgPreset canvas_bg
 ) {
     int32_t hoop_width = 0;
     int32_t hoop_height = 0;
@@ -894,15 +972,21 @@ void draw_hoop_overlay(
     const int32_t bottom_y = viewport_world_to_screen_y(viewport, camera, hoop_height / 2);
 
     const bool exceeds = design_exceeds_hoop(design, hoop_preset_index, hoop_rotated);
-    uint32_t hoop_color = pack_rgb_pixel(36U, 118U, 198U);
+    uint32_t hoop_color = pack_rgb_pixel(104U, 104U, 104U);
+    if (canvas_bg == CANVAS_BG_GRAY || canvas_bg == CANVAS_BG_DARK) {
+        hoop_color = pack_rgb_pixel(196U, 196U, 196U);
+    }
     if (exceeds) {
         hoop_color = pack_rgb_pixel(224U, 36U, 36U);
+        if (canvas_bg == CANVAS_BG_DARK || canvas_bg == CANVAS_BG_GRAY) {
+            hoop_color = pack_rgb_pixel(255U, 82U, 82U);
+        }
     }
 
     draw_rectangle_outline(canvas, left_x, top_y, right_x - left_x, bottom_y - top_y, hoop_color, 8);
     draw_rectangle_outline(canvas, left_x - 1, top_y - 1, right_x - left_x + 2, bottom_y - top_y + 2, hoop_color, 8);
     if (exceeds) {
-        const uint32_t alert_color = pack_rgb_pixel(236U, 30U, 30U);
+        const uint32_t alert_color = hoop_color;
         draw_rectangle_outline(canvas, left_x + 1, top_y + 1, right_x - left_x - 2, bottom_y - top_y - 2, alert_color, 8);
         int32_t bracket_len = 18;
         if (right_x - left_x < 48) {
@@ -929,13 +1013,40 @@ void draw_hoop_overlay(
     draw_line_clipped(canvas, origin_x, origin_y - 10, origin_x, origin_y + 10, hoop_color, 0);
 }
 
-static uint64_t hash_block_center(size_t color_block_index, int32_t center_x, int32_t center_y) {
+void draw_hoop_overlay(
+    PixelCanvas *canvas,
+    RenderViewport viewport,
+    CameraView camera,
+    const StitchDesign *design,
+    size_t hoop_preset_index,
+    bool hoop_rotated
+) {
+    draw_hoop_overlay_for_bg(canvas, viewport, camera, design, hoop_preset_index, hoop_rotated, CANVAS_BG_WHITE);
+}
+
+static int32_t floor_div_i32(int32_t value, int32_t divisor) {
+    int32_t quotient = value / divisor;
+    const int32_t remainder = value % divisor;
+    if (remainder != 0 && ((value < 0) != (divisor < 0))) {
+        quotient -= 1;
+    }
+    return quotient;
+}
+
+static int64_t rounded_div_i64(int64_t numerator, int64_t denominator) {
+    if (numerator >= 0LL) {
+        return (numerator + denominator / 2LL) / denominator;
+    }
+    return (numerator - denominator / 2LL) / denominator;
+}
+
+static uint64_t hash_block_bucket(size_t color_block_index, int32_t bucket_x, int32_t bucket_y) {
     uint64_t hash_value = 14695981039346656037ULL;
     hash_value ^= (uint64_t)color_block_index;
     hash_value *= 1099511628211ULL;
-    hash_value ^= (uint64_t)(uint32_t)center_x;
+    hash_value ^= (uint64_t)(uint32_t)bucket_x;
     hash_value *= 1099511628211ULL;
-    hash_value ^= (uint64_t)(uint32_t)center_y;
+    hash_value ^= (uint64_t)(uint32_t)bucket_y;
     hash_value *= 1099511628211ULL;
     return hash_value;
 }
@@ -951,69 +1062,424 @@ static void reset_block_dedup_frame(BlockDedupTable *table) {
     }
 }
 
-/* Returns true if this square should be drawn (new or upgraded visual state). */
-static bool block_dedup_try_insert(
-    BlockDedupTable *table,
-    size_t color_block_index,
-    int32_t center_x,
-    int32_t center_y,
-    uint8_t visual_flags
-) {
-    if (table == nullptr || table->slots == nullptr) {
-        return true;
+/* Returns 1 for '/' leg, 2 for '\' leg, 0 for non-cross segment. */
+static uint8_t classify_blocks_cross_leg(StitchPoint start_point, StitchPoint end_point, int32_t pitch) {
+    const int64_t delta_x = (int64_t)end_point.position_x - (int64_t)start_point.position_x;
+    const int64_t delta_y = (int64_t)end_point.position_y - (int64_t)start_point.position_y;
+    int64_t abs_dx = delta_x;
+    if (abs_dx < 0LL) {
+        abs_dx = -abs_dx;
     }
-    const size_t mask = BLOCK_DEDUP_CAPACITY - 1U;
-    const uint32_t generation = table->generation;
-    size_t slot_index = (size_t)hash_block_center(color_block_index, center_x, center_y) & mask;
+    int64_t abs_dy = delta_y;
+    if (abs_dy < 0LL) {
+        abs_dy = -abs_dy;
+    }
 
-    for (size_t probe = 0U; probe < 16U; probe += 1U) {
-        BlockDedupSlot *slot = &table->slots[slot_index];
-        if (slot->generation != generation) {
-            slot->color_block_index = color_block_index;
-            slot->center_x = center_x;
-            slot->center_y = center_y;
-            slot->visual_flags = visual_flags;
-            slot->generation = generation;
-            return true;
+    int64_t min_leg = (int64_t)pitch * 65LL / 100LL;
+    if (min_leg < 4LL) {
+        min_leg = 4LL;
+    }
+    const int64_t max_leg = (int64_t)pitch * 135LL / 100LL + 2LL;
+    if (abs_dx < min_leg || abs_dy < min_leg || abs_dx > max_leg || abs_dy > max_leg) {
+        return 0U;
+    }
+
+    int64_t aspect_diff = abs_dx - abs_dy;
+    if (aspect_diff < 0LL) {
+        aspect_diff = -aspect_diff;
+    }
+    const int64_t max_aspect_diff = (int64_t)pitch * 25LL / 100LL + 2LL;
+    if (aspect_diff > max_aspect_diff) {
+        return 0U;
+    }
+
+    if ((delta_x > 0LL && delta_y > 0LL) || (delta_x < 0LL && delta_y < 0LL)) {
+        return 2U;
+    }
+    return 1U;
+}
+
+/* Verifies that two opposite diagonal legs intersect within the central 35% of each leg ([0.325, 0.675]). */
+static bool segments_cross_near_midpoints(
+    int32_t first_x0,
+    int32_t first_y0,
+    int32_t first_x1,
+    int32_t first_y1,
+    int32_t second_x0,
+    int32_t second_y0,
+    int32_t second_x1,
+    int32_t second_y1,
+    int32_t pitch,
+    int32_t *intersect_x_out,
+    int32_t *intersect_y_out,
+    int32_t *span_out
+) {
+    const int64_t first_dx = (int64_t)first_x1 - (int64_t)first_x0;
+    const int64_t first_dy = (int64_t)first_y1 - (int64_t)first_y0;
+    const int64_t second_dx = (int64_t)second_x1 - (int64_t)second_x0;
+    const int64_t second_dy = (int64_t)second_y1 - (int64_t)second_y0;
+
+    int64_t denom = first_dx * second_dy - first_dy * second_dx;
+    if (denom == 0LL) {
+        return false;
+    }
+
+    const int64_t offset_x = (int64_t)second_x0 - (int64_t)first_x0;
+    const int64_t offset_y = (int64_t)second_y0 - (int64_t)first_y0;
+    int64_t first_num = offset_x * second_dy - offset_y * second_dx;
+    int64_t second_num = offset_x * first_dy - offset_y * first_dx;
+
+    if (denom < 0LL) {
+        denom = -denom;
+        first_num = -first_num;
+        second_num = -second_num;
+    }
+
+    const int64_t min_scaled = denom * 325LL;
+    const int64_t max_scaled = denom * 675LL;
+    if (first_num * 1000LL < min_scaled || first_num * 1000LL > max_scaled ||
+        second_num * 1000LL < min_scaled || second_num * 1000LL > max_scaled) {
+        return false;
+    }
+
+    if (intersect_x_out != nullptr) {
+        *intersect_x_out = (int32_t)((int64_t)first_x0 + rounded_div_i64(first_dx * first_num, denom));
+    }
+    if (intersect_y_out != nullptr) {
+        *intersect_y_out = (int32_t)((int64_t)first_y0 + rounded_div_i64(first_dy * first_num, denom));
+    }
+    if (span_out != nullptr) {
+        int64_t abs_first_x = first_dx;
+        if (abs_first_x < 0LL) {
+            abs_first_x = -abs_first_x;
         }
-        if (slot->color_block_index == color_block_index &&
-            slot->center_x == center_x &&
-            slot->center_y == center_y) {
-            if (visual_flags > slot->visual_flags) {
-                slot->visual_flags = visual_flags;
-                return true;
-            }
-            return false;
+        int64_t abs_first_y = first_dy;
+        if (abs_first_y < 0LL) {
+            abs_first_y = -abs_first_y;
         }
-        slot_index = (slot_index + 1U) & mask;
+        int64_t abs_second_x = second_dx;
+        if (abs_second_x < 0LL) {
+            abs_second_x = -abs_second_x;
+        }
+        int64_t abs_second_y = second_dy;
+        if (abs_second_y < 0LL) {
+            abs_second_y = -abs_second_y;
+        }
+        const int64_t avg_span = (abs_first_x + abs_first_y + abs_second_x + abs_second_y + 2LL) / 4LL;
+        int32_t clamped_span = (int32_t)avg_span;
+        int32_t min_span = pitch * 75 / 100;
+        if (min_span < MIN_CROSS_PITCH_UNITS) {
+            min_span = MIN_CROSS_PITCH_UNITS;
+        }
+        if (clamped_span < min_span) {
+            clamped_span = min_span;
+        }
+        if (clamped_span > pitch) {
+            clamped_span = pitch;
+        }
+        *span_out = clamped_span;
     }
     return true;
 }
 
-static bool block_dedup_contains_center(
-    const BlockDedupTable *table,
+static BlockDedupSlot *block_dedup_find_slot(
+    BlockDedupTable *table,
     size_t color_block_index,
-    int32_t center_x,
-    int32_t center_y
+    int32_t bucket_x,
+    int32_t bucket_y
+) {
+    if (table == nullptr || table->slots == nullptr) {
+        return nullptr;
+    }
+    const size_t mask = BLOCK_DEDUP_CAPACITY - 1U;
+    const uint32_t generation = table->generation;
+    size_t slot_index = (size_t)hash_block_bucket(color_block_index, bucket_x, bucket_y) & mask;
+
+    for (size_t probe = 0U; probe < 24U; probe += 1U) {
+        BlockDedupSlot *slot = &table->slots[slot_index];
+        if (slot->generation != generation) {
+            return nullptr;
+        }
+        if (slot->color_block_index == color_block_index &&
+            slot->bucket_x == bucket_x &&
+            slot->bucket_y == bucket_y) {
+            return slot;
+        }
+        slot_index = (slot_index + 1U) & mask;
+    }
+    return nullptr;
+}
+
+static BlockDedupSlot *block_dedup_get_or_create_slot(
+    BlockDedupTable *table,
+    size_t color_block_index,
+    int32_t bucket_x,
+    int32_t bucket_y
+) {
+    if (table == nullptr || table->slots == nullptr) {
+        return nullptr;
+    }
+    const size_t mask = BLOCK_DEDUP_CAPACITY - 1U;
+    const uint32_t generation = table->generation;
+    size_t slot_index = (size_t)hash_block_bucket(color_block_index, bucket_x, bucket_y) & mask;
+
+    for (size_t probe = 0U; probe < 24U; probe += 1U) {
+        BlockDedupSlot *slot = &table->slots[slot_index];
+        if (slot->generation != generation) {
+            *slot = (BlockDedupSlot){
+                .color_block_index = color_block_index,
+                .bucket_x = bucket_x,
+                .bucket_y = bucket_y,
+                .generation = generation
+            };
+            return slot;
+        }
+        if (slot->color_block_index == color_block_index &&
+            slot->bucket_x == bucket_x &&
+            slot->bucket_y == bucket_y) {
+            return slot;
+        }
+        slot_index = (slot_index + 1U) & mask;
+    }
+    return nullptr;
+}
+
+static int32_t compute_blocks_bucket_size(int32_t pitch) {
+    int32_t bucket_size = pitch / 2;
+    if (bucket_size < 4) {
+        bucket_size = 4;
+    }
+    return bucket_size;
+}
+
+static bool slot_matches_opposite_leg(
+    const BlockDedupSlot *slot,
+    StitchPoint start_point,
+    StitchPoint end_point,
+    uint8_t leg_kind,
+    int32_t pitch,
+    int32_t *intersect_x_out,
+    int32_t *intersect_y_out,
+    int32_t *span_out
+) {
+    if (leg_kind == 1U && slot->has_backslash != 0U) {
+        return segments_cross_near_midpoints(
+            start_point.position_x,
+            start_point.position_y,
+            end_point.position_x,
+            end_point.position_y,
+            slot->backslash_x0,
+            slot->backslash_y0,
+            slot->backslash_x1,
+            slot->backslash_y1,
+            pitch,
+            intersect_x_out,
+            intersect_y_out,
+            span_out
+        );
+    }
+    if (leg_kind == 2U && slot->has_slash != 0U) {
+        return segments_cross_near_midpoints(
+            slot->slash_x0,
+            slot->slash_y0,
+            slot->slash_x1,
+            slot->slash_y1,
+            start_point.position_x,
+            start_point.position_y,
+            end_point.position_x,
+            end_point.position_y,
+            pitch,
+            intersect_x_out,
+            intersect_y_out,
+            span_out
+        );
+    }
+    return false;
+}
+
+/* Registers a diagonal leg and returns true when it forms or visually upgrades a verified cross. */
+static bool block_dedup_register_leg_and_match(
+    BlockDedupTable *table,
+    size_t color_block_index,
+    StitchPoint start_point,
+    StitchPoint end_point,
+    uint8_t leg_kind,
+    int32_t pitch,
+    uint8_t visual_flags,
+    int32_t *cross_x_out,
+    int32_t *cross_y_out,
+    int32_t *cross_span_out,
+    uint8_t *draw_flags_out
+) {
+    if (table == nullptr || table->slots == nullptr || leg_kind == 0U) {
+        return false;
+    }
+    const int32_t mid_x = (int32_t)(((int64_t)start_point.position_x + (int64_t)end_point.position_x) / 2LL);
+    const int32_t mid_y = (int32_t)(((int64_t)start_point.position_y + (int64_t)end_point.position_y) / 2LL);
+    const int32_t bucket_size = compute_blocks_bucket_size(pitch);
+    const int32_t base_bucket_x = floor_div_i32(mid_x, bucket_size);
+    const int32_t base_bucket_y = floor_div_i32(mid_y, bucket_size);
+
+    for (int32_t offset_y = -1; offset_y <= 1; offset_y += 1) {
+        for (int32_t offset_x = -1; offset_x <= 1; offset_x += 1) {
+            BlockDedupSlot *neighbor =
+                block_dedup_find_slot(table, color_block_index, base_bucket_x + offset_x, base_bucket_y + offset_y);
+            if (neighbor == nullptr) {
+                continue;
+            }
+            int32_t intersect_x = 0;
+            int32_t intersect_y = 0;
+            int32_t cross_span = pitch;
+            if (!slot_matches_opposite_leg(
+                    neighbor,
+                    start_point,
+                    end_point,
+                    leg_kind,
+                    pitch,
+                    &intersect_x,
+                    &intersect_y,
+                    &cross_span
+                )) {
+                continue;
+            }
+
+            if (leg_kind == 1U && neighbor->has_slash == 0U) {
+                neighbor->slash_x0 = start_point.position_x;
+                neighbor->slash_y0 = start_point.position_y;
+                neighbor->slash_x1 = end_point.position_x;
+                neighbor->slash_y1 = end_point.position_y;
+                neighbor->has_slash = 1U;
+            } else if (leg_kind == 2U && neighbor->has_backslash == 0U) {
+                neighbor->backslash_x0 = start_point.position_x;
+                neighbor->backslash_y0 = start_point.position_y;
+                neighbor->backslash_x1 = end_point.position_x;
+                neighbor->backslash_y1 = end_point.position_y;
+                neighbor->has_backslash = 1U;
+            }
+
+            const bool was_verified = (neighbor->is_verified_cross != 0U);
+            if (!was_verified) {
+                neighbor->cross_x = intersect_x;
+                neighbor->cross_y = intersect_y;
+                neighbor->cross_span = cross_span;
+                neighbor->is_verified_cross = 1U;
+            }
+
+            uint8_t merged_flags = neighbor->visual_flags;
+            if (visual_flags > merged_flags) {
+                merged_flags = visual_flags;
+            }
+            const bool should_draw = (!was_verified || merged_flags > neighbor->visual_flags);
+            neighbor->visual_flags = merged_flags;
+            if (should_draw) {
+                *cross_x_out = neighbor->cross_x;
+                *cross_y_out = neighbor->cross_y;
+                *cross_span_out = neighbor->cross_span;
+                *draw_flags_out = merged_flags;
+                return true;
+            }
+            return false;
+        }
+    }
+
+    BlockDedupSlot *home_slot = block_dedup_get_or_create_slot(table, color_block_index, base_bucket_x, base_bucket_y);
+    if (home_slot == nullptr) {
+        return false;
+    }
+    if (leg_kind == 1U) {
+        home_slot->slash_x0 = start_point.position_x;
+        home_slot->slash_y0 = start_point.position_y;
+        home_slot->slash_x1 = end_point.position_x;
+        home_slot->slash_y1 = end_point.position_y;
+        home_slot->has_slash = 1U;
+    } else {
+        home_slot->backslash_x0 = start_point.position_x;
+        home_slot->backslash_y0 = start_point.position_y;
+        home_slot->backslash_x1 = end_point.position_x;
+        home_slot->backslash_y1 = end_point.position_y;
+        home_slot->has_backslash = 1U;
+    }
+    if (visual_flags > home_slot->visual_flags) {
+        home_slot->visual_flags = visual_flags;
+    }
+    return false;
+}
+
+static bool block_dedup_segment_belongs_to_cross(
+    BlockDedupTable *table,
+    size_t color_block_index,
+    StitchPoint start_point,
+    StitchPoint end_point,
+    uint8_t leg_kind,
+    int32_t pitch
+) {
+    if (table == nullptr || table->slots == nullptr || leg_kind == 0U) {
+        return false;
+    }
+    const int32_t mid_x = (int32_t)(((int64_t)start_point.position_x + (int64_t)end_point.position_x) / 2LL);
+    const int32_t mid_y = (int32_t)(((int64_t)start_point.position_y + (int64_t)end_point.position_y) / 2LL);
+    const int32_t bucket_size = compute_blocks_bucket_size(pitch);
+    const int32_t base_bucket_x = floor_div_i32(mid_x, bucket_size);
+    const int32_t base_bucket_y = floor_div_i32(mid_y, bucket_size);
+
+    for (int32_t offset_y = -1; offset_y <= 1; offset_y += 1) {
+        for (int32_t offset_x = -1; offset_x <= 1; offset_x += 1) {
+            const BlockDedupSlot *neighbor =
+                block_dedup_find_slot(table, color_block_index, base_bucket_x + offset_x, base_bucket_y + offset_y);
+            if (neighbor == nullptr || neighbor->is_verified_cross == 0U) {
+                continue;
+            }
+            if (slot_matches_opposite_leg(
+                    neighbor,
+                    start_point,
+                    end_point,
+                    leg_kind,
+                    pitch,
+                    nullptr,
+                    nullptr,
+                    nullptr
+                )) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static bool block_dedup_point_near_verified_cross(
+    BlockDedupTable *table,
+    size_t color_block_index,
+    int32_t point_x,
+    int32_t point_y,
+    int32_t pitch
 ) {
     if (table == nullptr || table->slots == nullptr) {
         return false;
     }
-    const size_t mask = BLOCK_DEDUP_CAPACITY - 1U;
-    const uint32_t generation = table->generation;
-    size_t slot_index = (size_t)hash_block_center(color_block_index, center_x, center_y) & mask;
+    const int32_t bucket_size = compute_blocks_bucket_size(pitch);
+    const int32_t base_bucket_x = floor_div_i32(point_x, bucket_size);
+    const int32_t base_bucket_y = floor_div_i32(point_y, bucket_size);
+    const int32_t tolerance = pitch / 4 + 2;
 
-    for (size_t probe = 0U; probe < 16U; probe += 1U) {
-        const BlockDedupSlot *slot = &table->slots[slot_index];
-        if (slot->generation != generation) {
-            return false;
+    for (int32_t offset_y = -1; offset_y <= 1; offset_y += 1) {
+        for (int32_t offset_x = -1; offset_x <= 1; offset_x += 1) {
+            const BlockDedupSlot *neighbor =
+                block_dedup_find_slot(table, color_block_index, base_bucket_x + offset_x, base_bucket_y + offset_y);
+            if (neighbor == nullptr || neighbor->is_verified_cross == 0U) {
+                continue;
+            }
+            int32_t diff_x = neighbor->cross_x - point_x;
+            if (diff_x < 0) {
+                diff_x = -diff_x;
+            }
+            int32_t diff_y = neighbor->cross_y - point_y;
+            if (diff_y < 0) {
+                diff_y = -diff_y;
+            }
+            if (diff_x <= tolerance && diff_y <= tolerance) {
+                return true;
+            }
         }
-        if (slot->color_block_index == color_block_index &&
-            slot->center_x == center_x &&
-            slot->center_y == center_y) {
-            return true;
-        }
-        slot_index = (slot_index + 1U) & mask;
     }
     return false;
 }
@@ -1130,11 +1596,13 @@ static void render_design_line_or_thread(
         const RgbColor base_rgb = design->blocks[chain.color_block_index].display_color;
         uint32_t core_color = pack_rgb_pixel(base_rgb.red, base_rgb.green, base_rgb.blue);
         uint32_t outline_color = core_color;
-        uint32_t dimmed_core = make_dimmed_color(base_rgb);
+        uint32_t dimmed_core = make_dimmed_color_for_bg(base_rgb, params->canvas_bg);
         uint32_t dimmed_outline = dimmed_core;
         if (thread_mode) {
-            compute_thread_colors(base_rgb, false, &core_color, &outline_color);
-            compute_thread_colors(base_rgb, true, &dimmed_core, &dimmed_outline);
+            compute_thread_colors_for_bg(base_rgb, false, params->canvas_bg, &core_color, &outline_color);
+            compute_thread_colors_for_bg(base_rgb, true, params->canvas_bg, &dimmed_core, &dimmed_outline);
+        } else if (params->canvas_bg == CANVAS_BG_DARK && compute_rgb_luminance(base_rgb) < 55U) {
+            core_color = pack_rgb_pixel(96U, 96U, 96U);
         }
 
         const StitchPoint *chain_points = &design->points[chain.point_offset];
@@ -1260,8 +1728,9 @@ static void draw_cross_block_square(
     int32_t bottom_y,
     RgbColor base_rgb,
     uint8_t visual_flags,
+    CanvasBgPreset canvas_bg,
     bool leave_gap,
-    bool draw_light_border
+    bool draw_contrast_border
 ) {
     int32_t cell_width = right_x - left_x;
     int32_t cell_height = bottom_y - top_y;
@@ -1272,37 +1741,48 @@ static void draw_cross_block_square(
         cell_height = 1;
     }
 
+    int32_t fill_left = left_x;
+    int32_t fill_top = top_y;
     int32_t fill_width = cell_width;
     int32_t fill_height = cell_height;
-    if (leave_gap && cell_width > 2 && cell_height > 2) {
+    if (leave_gap && cell_width >= 4 && cell_height >= 4) {
+        fill_left = left_x + 1;
+        fill_top = top_y + 1;
+        fill_width = cell_width - 2;
+        fill_height = cell_height - 2;
+    } else if (leave_gap && cell_width >= 3 && cell_height >= 3) {
         fill_width = cell_width - 1;
         fill_height = cell_height - 1;
     }
 
     uint32_t fill_color = pack_rgb_pixel(base_rgb.red, base_rgb.green, base_rgb.blue);
     if (visual_flags == 0U) {
-        fill_color = make_dimmed_color(base_rgb);
+        fill_color = make_dimmed_color_for_bg(base_rgb, canvas_bg);
     }
-    draw_filled_rectangle(canvas, left_x, top_y, fill_width, fill_height, fill_color);
+    draw_filled_rectangle(canvas, fill_left, fill_top, fill_width, fill_height, fill_color);
 
-    if (draw_light_border && visual_flags == 1U && compute_rgb_luminance(base_rgb) > 215U &&
-        fill_width >= 4 && fill_height >= 4) {
-        draw_rectangle_outline(canvas, left_x, top_y, fill_width, fill_height, pack_rgb_pixel(192U, 198U, 208U), 0);
+    if (draw_contrast_border && visual_flags == 1U && fill_width >= 4 && fill_height >= 4) {
+        const uint32_t luminance = compute_rgb_luminance(base_rgb);
+        if ((canvas_bg == CANVAS_BG_WHITE || canvas_bg == CANVAS_BG_LINEN) && luminance > 210U) {
+            draw_rectangle_outline(canvas, fill_left, fill_top, fill_width, fill_height, pack_rgb_pixel(186U, 186U, 186U), 0);
+        } else if (canvas_bg == CANVAS_BG_DARK && luminance < 50U) {
+            draw_rectangle_outline(canvas, fill_left, fill_top, fill_width, fill_height, pack_rgb_pixel(96U, 96U, 96U), 0);
+        }
     }
 
     if (visual_flags == 3U) {
-        draw_blended_rectangle(canvas, left_x, top_y, fill_width, fill_height, 255U, 152U, 0U, 88U);
-        draw_rectangle_outline(canvas, left_x, top_y, fill_width, fill_height, pack_rgb_pixel(255U, 140U, 0U), 0);
+        draw_blended_rectangle(canvas, fill_left, fill_top, fill_width, fill_height, 255U, 152U, 0U, 88U);
+        draw_rectangle_outline(canvas, fill_left, fill_top, fill_width, fill_height, pack_rgb_pixel(255U, 140U, 0U), 0);
         if (fill_width >= 6 && fill_height >= 6) {
-            draw_rectangle_outline(canvas, left_x + 1, top_y + 1, fill_width - 2, fill_height - 2, pack_rgb_pixel(255U, 210U, 80U), 0);
+            draw_rectangle_outline(canvas, fill_left + 1, fill_top + 1, fill_width - 2, fill_height - 2, pack_rgb_pixel(255U, 210U, 80U), 0);
         }
     } else if (visual_flags == 2U) {
-        draw_blended_rectangle(canvas, left_x, top_y, fill_width, fill_height, 0U, 198U, 255U, 74U);
-        draw_rectangle_outline(canvas, left_x, top_y, fill_width, fill_height, pack_rgb_pixel(0U, 168U, 240U), 0);
+        draw_blended_rectangle(canvas, fill_left, fill_top, fill_width, fill_height, 0U, 198U, 255U, 74U);
+        draw_rectangle_outline(canvas, fill_left, fill_top, fill_width, fill_height, pack_rgb_pixel(0U, 168U, 240U), 0);
     }
 }
 
-static void draw_blocks_non_diagonal_segment(
+static void draw_blocks_non_cross_segment(
     PixelCanvas *canvas,
     const DesignRenderParams *params,
     size_t color_block_index,
@@ -1339,10 +1819,10 @@ static void draw_blocks_non_diagonal_segment(
     }
 
     if (is_cross_center_connector(start_point, end_point, pitch)) {
-        const bool touches_drawn_center =
-            block_dedup_contains_center(params->block_dedup, color_block_index, start_point.position_x, start_point.position_y) ||
-            block_dedup_contains_center(params->block_dedup, color_block_index, end_point.position_x, end_point.position_y);
-        if (touches_drawn_center) {
+        const bool touches_verified_cross =
+            block_dedup_point_near_verified_cross(params->block_dedup, color_block_index, start_point.position_x, start_point.position_y, pitch) ||
+            block_dedup_point_near_verified_cross(params->block_dedup, color_block_index, end_point.position_x, end_point.position_y, pitch);
+        if (touches_verified_cross) {
             return;
         }
     }
@@ -1366,6 +1846,17 @@ static void draw_blocks_non_diagonal_segment(
     }
 }
 
+static uint32_t compute_blocks_contour_color(RgbColor base_rgb, CanvasBgPreset canvas_bg) {
+    if (canvas_bg == CANVAS_BG_DARK && compute_rgb_luminance(base_rgb) < 55U) {
+        return pack_rgb_pixel(104U, 104U, 104U);
+    }
+    return pack_rgb_pixel(
+        (uint8_t)((uint32_t)base_rgb.red * 82U / 100U),
+        (uint8_t)((uint32_t)base_rgb.green * 82U / 100U),
+        (uint8_t)((uint32_t)base_rgb.blue * 82U / 100U)
+    );
+}
+
 static void render_design_blocks(
     PixelCanvas *canvas,
     const StitchDesign *design,
@@ -1383,13 +1874,12 @@ static void render_design_blocks(
     if (pitch < MIN_CROSS_PITCH_UNITS) {
         pitch = DEFAULT_CROSS_PITCH_UNITS;
     }
-    const double half_pitch_world = (double)pitch * 0.5;
     const double cell_size_px = (double)pitch * scale;
-    const bool leave_gap = (cell_size_px >= 6.0);
-    const bool draw_light_border = (cell_size_px >= 4.5);
+    const bool leave_gap = (cell_size_px >= 4.0);
+    const bool draw_contrast_border = (cell_size_px >= 4.5);
     reset_block_dedup_frame(params->block_dedup);
 
-    /* Pass 1: Deduplicated cross-stitch filled squares with viewport culling. */
+    /* Pass 1: Verify real intersecting '/' and '\' crosses and draw centered squares. */
     size_t flat_segment_index = 0U;
     size_t drawn_stitch_count = 0U;
 
@@ -1419,24 +1909,8 @@ static void render_design_blocks(
             const StitchPoint end_point = chain_points[local_index + 1U];
             drawn_stitch_count += 1U;
 
-            if (!is_cross_diagonal_for_pitch(start_point, end_point, pitch)) {
-                continue;
-            }
-
-            const int32_t center_x =
-                (int32_t)(((int64_t)start_point.position_x + (int64_t)end_point.position_x) / 2LL);
-            const int32_t center_y =
-                (int32_t)(((int64_t)start_point.position_y + (int64_t)end_point.position_y) / 2LL);
-
-            const double world_center_x = (double)(center_x + params->world_offset_x);
-            const double world_center_y = (double)(center_y + params->world_offset_y);
-            const int32_t left_x = fast_round_to_int32(origin_screen_x + (world_center_x - half_pitch_world) * scale);
-            const int32_t right_x = fast_round_to_int32(origin_screen_x + (world_center_x + half_pitch_world) * scale);
-            const int32_t top_y = fast_round_to_int32(origin_screen_y + (world_center_y - half_pitch_world) * scale);
-            const int32_t bottom_y = fast_round_to_int32(origin_screen_y + (world_center_y + half_pitch_world) * scale);
-
-            if (right_x < canvas->clip_min_x || left_x >= canvas->clip_max_x ||
-                bottom_y < canvas->clip_min_y || top_y >= canvas->clip_max_y) {
+            const uint8_t leg_kind = classify_blocks_cross_leg(start_point, end_point, pitch);
+            if (leg_kind == 0U) {
                 continue;
             }
 
@@ -1460,24 +1934,56 @@ static void render_design_blocks(
                 visual_flags = 0U;
             }
 
-            if (block_dedup_try_insert(params->block_dedup, chain.color_block_index, center_x, center_y, visual_flags)) {
-                draw_cross_block_square(
-                    canvas,
-                    left_x,
-                    top_y,
-                    right_x,
-                    bottom_y,
-                    base_rgb,
+            int32_t cross_x = 0;
+            int32_t cross_y = 0;
+            int32_t cross_span = pitch;
+            uint8_t draw_flags = visual_flags;
+            if (!block_dedup_register_leg_and_match(
+                    params->block_dedup,
+                    chain.color_block_index,
+                    start_point,
+                    end_point,
+                    leg_kind,
+                    pitch,
                     visual_flags,
-                    leave_gap,
-                    draw_light_border
-                );
+                    &cross_x,
+                    &cross_y,
+                    &cross_span,
+                    &draw_flags
+                )) {
+                continue;
             }
+
+            const double half_span_world = (double)cross_span * 0.5;
+            const double world_center_x = (double)(cross_x + params->world_offset_x);
+            const double world_center_y = (double)(cross_y + params->world_offset_y);
+            const int32_t left_x = fast_round_to_int32(origin_screen_x + (world_center_x - half_span_world) * scale);
+            const int32_t right_x = fast_round_to_int32(origin_screen_x + (world_center_x + half_span_world) * scale);
+            const int32_t top_y = fast_round_to_int32(origin_screen_y + (world_center_y - half_span_world) * scale);
+            const int32_t bottom_y = fast_round_to_int32(origin_screen_y + (world_center_y + half_span_world) * scale);
+
+            if (right_x < canvas->clip_min_x || left_x >= canvas->clip_max_x ||
+                bottom_y < canvas->clip_min_y || top_y >= canvas->clip_max_y) {
+                continue;
+            }
+
+            draw_cross_block_square(
+                canvas,
+                left_x,
+                top_y,
+                right_x,
+                bottom_y,
+                base_rgb,
+                draw_flags,
+                params->canvas_bg,
+                leave_gap,
+                draw_contrast_border
+            );
         }
         flat_segment_index += chain_segments;
     }
 
-    /* Pass 2: Non-diagonal backstitch/contour lines on top, plus jumps, locks, and needle marker. */
+    /* Pass 2: Draw ONLY true non-cross stitches (backstitch, long runs, isolated half-crosses, corners). */
     const uint32_t jump_color = pack_rgb_pixel(158U, 102U, 204U);
     const bool draw_thick_outline = (scale >= 1.0);
 
@@ -1507,12 +2013,8 @@ static void render_design_blocks(
         }
 
         const RgbColor base_rgb = design->blocks[chain.color_block_index].display_color;
-        const uint32_t line_color = pack_rgb_pixel(
-            (uint8_t)((uint32_t)base_rgb.red * 78U / 100U),
-            (uint8_t)((uint32_t)base_rgb.green * 78U / 100U),
-            (uint8_t)((uint32_t)base_rgb.blue * 78U / 100U)
-        );
-        const uint32_t dimmed_color = make_dimmed_color(base_rgb);
+        const uint32_t line_color = compute_blocks_contour_color(base_rgb, params->canvas_bg);
+        const uint32_t dimmed_color = make_dimmed_color_for_bg(base_rgb, params->canvas_bg);
 
         const StitchPoint *chain_points = &design->points[chain.point_offset];
         const int32_t first_screen_x =
@@ -1534,7 +2036,16 @@ static void render_design_blocks(
             const StitchPoint end_point = chain_points[local_index + 1U];
             drawn_stitch_count += 1U;
 
-            if (is_cross_diagonal_for_pitch(start_point, end_point, pitch)) {
+            const uint8_t leg_kind = classify_blocks_cross_leg(start_point, end_point, pitch);
+            if (leg_kind != 0U &&
+                block_dedup_segment_belongs_to_cross(
+                    params->block_dedup,
+                    chain.color_block_index,
+                    start_point,
+                    end_point,
+                    leg_kind,
+                    pitch
+                )) {
                 if (track_needle_tip && drawn_stitch_count == params->maximum_stitches_to_draw) {
                     needle_tip_x = fast_round_to_int32(
                         origin_screen_x + (double)(end_point.position_x + params->world_offset_x) * scale
@@ -1584,7 +2095,7 @@ static void render_design_blocks(
                        params->keep_preview_mask[current_flat] == 0U) {
                 visual_flags = 0U;
             }
-            draw_blocks_non_diagonal_segment(
+            draw_blocks_non_cross_segment(
                 canvas,
                 params,
                 chain.color_block_index,
@@ -1707,7 +2218,7 @@ bool ensure_stitch_layer_cache(
         0,
         cache->buffer.width,
         cache->buffer.height,
-        pack_rgb_pixel(245U, 246U, 248U)
+        get_canvas_bg_packed_color(params->canvas_bg)
     );
 
     const RenderViewport local_viewport = {
@@ -1716,8 +2227,8 @@ bool ensure_stitch_layer_cache(
         .width = cache->buffer.width,
         .height = cache->buffer.height
     };
-    draw_cross_grid_background(&cache->buffer, local_viewport, params->camera, params->grid, show_grid);
-    draw_hoop_overlay(&cache->buffer, local_viewport, params->camera, design, hoop_preset_index, hoop_rotated);
+    draw_cross_grid_background_for_bg(&cache->buffer, local_viewport, params->camera, params->grid, show_grid, params->canvas_bg);
+    draw_hoop_overlay_for_bg(&cache->buffer, local_viewport, params->camera, design, hoop_preset_index, hoop_rotated, params->canvas_bg);
 
     if (design->chain_count > 0U) {
         DesignRenderParams cached_params = *params;
@@ -1901,13 +2412,13 @@ void render_chain_subset_overlay(
         if (pitch < MIN_CROSS_PITCH_UNITS) {
             pitch = DEFAULT_CROSS_PITCH_UNITS;
         }
-        const double half_pitch_world = (double)pitch * 0.5;
         const double cell_size_px = (double)pitch * scale;
-        const bool leave_gap = (cell_size_px >= 6.0);
-        const bool draw_light_border = (cell_size_px >= 4.5);
+        const bool leave_gap = (cell_size_px >= 4.0);
+        const bool draw_contrast_border = (cell_size_px >= 4.5);
         const bool draw_thick_outline = (scale >= 1.0);
         reset_block_dedup_frame(params->block_dedup);
 
+        /* Pass 1: Verified crosses as centered squares. */
         for (size_t subset_index = 0U; subset_index < chain_count; subset_index += 1U) {
             const size_t chain_index = chain_indices[subset_index];
             if (chain_index >= design->chain_count) {
@@ -1919,106 +2430,155 @@ void render_chain_subset_overlay(
                 continue;
             }
             const RgbColor base_rgb = design->blocks[chain.color_block_index].display_color;
-            const uint32_t line_color = pack_rgb_pixel(base_rgb.red, base_rgb.green, base_rgb.blue);
-            const uint32_t dimmed_color = make_dimmed_color(base_rgb);
             const StitchPoint *chain_points = &design->points[chain.point_offset];
             const size_t chain_segments = chain.point_count - 1U;
 
             for (size_t local_index = 0U; local_index < chain_segments; local_index += 1U) {
                 const StitchPoint start_point = chain_points[local_index];
                 const StitchPoint end_point = chain_points[local_index + 1U];
-                if (is_cross_diagonal_for_pitch(start_point, end_point, pitch)) {
-                    const int32_t center_x =
-                        (int32_t)(((int64_t)start_point.position_x + (int64_t)end_point.position_x) / 2LL);
-                    const int32_t center_y =
-                        (int32_t)(((int64_t)start_point.position_y + (int64_t)end_point.position_y) / 2LL);
-                    const double world_center_x = (double)(center_x + params->world_offset_x);
-                    const double world_center_y = (double)(center_y + params->world_offset_y);
-                    const int32_t left_x = fast_round_to_int32(origin_screen_x + (world_center_x - half_pitch_world) * scale);
-                    const int32_t right_x = fast_round_to_int32(origin_screen_x + (world_center_x + half_pitch_world) * scale);
-                    const int32_t top_y = fast_round_to_int32(origin_screen_y + (world_center_y - half_pitch_world) * scale);
-                    const int32_t bottom_y = fast_round_to_int32(origin_screen_y + (world_center_y + half_pitch_world) * scale);
-                    if (right_x < canvas->clip_min_x || left_x >= canvas->clip_max_x ||
-                        bottom_y < canvas->clip_min_y || top_y >= canvas->clip_max_y) {
-                        continue;
-                    }
-                    if (block_dedup_try_insert(params->block_dedup, chain.color_block_index, center_x, center_y, visual_flags)) {
-                        draw_cross_block_square(
-                            canvas,
-                            left_x,
-                            top_y,
-                            right_x,
-                            bottom_y,
-                            base_rgb,
-                            visual_flags,
-                            leave_gap,
-                            draw_light_border
-                        );
-                        expand_screen_rect_bounds(
-                            &has_drawn_bounds,
-                            &drawn_min_x,
-                            &drawn_min_y,
-                            &drawn_max_x,
-                            &drawn_max_y,
-                            left_x - 1,
-                            top_y - 1,
-                            right_x + 2,
-                            bottom_y + 2
-                        );
-                    }
-                } else {
-                    const int32_t start_x = fast_round_to_int32(
-                        origin_screen_x + (double)(start_point.position_x + params->world_offset_x) * scale
-                    );
-                    const int32_t start_y = fast_round_to_int32(
-                        origin_screen_y + (double)(start_point.position_y + params->world_offset_y) * scale
-                    );
-                    const int32_t end_x = fast_round_to_int32(
-                        origin_screen_x + (double)(end_point.position_x + params->world_offset_x) * scale
-                    );
-                    const int32_t end_y = fast_round_to_int32(
-                        origin_screen_y + (double)(end_point.position_y + params->world_offset_y) * scale
-                    );
-                    draw_blocks_non_diagonal_segment(
-                        canvas,
-                        params,
+                const uint8_t leg_kind = classify_blocks_cross_leg(start_point, end_point, pitch);
+                if (leg_kind == 0U) {
+                    continue;
+                }
+                int32_t cross_x = 0;
+                int32_t cross_y = 0;
+                int32_t cross_span = pitch;
+                uint8_t draw_flags = visual_flags;
+                if (!block_dedup_register_leg_and_match(
+                        params->block_dedup,
                         chain.color_block_index,
                         start_point,
                         end_point,
-                        start_x,
-                        start_y,
-                        end_x,
-                        end_y,
+                        leg_kind,
                         pitch,
                         visual_flags,
-                        line_color,
-                        dimmed_color,
-                        draw_thick_outline
-                    );
-                    int32_t seg_min_x = start_x;
-                    int32_t seg_max_x = end_x;
-                    if (end_x < start_x) {
-                        seg_min_x = end_x;
-                        seg_max_x = start_x;
-                    }
-                    int32_t seg_min_y = start_y;
-                    int32_t seg_max_y = end_y;
-                    if (end_y < start_y) {
-                        seg_min_y = end_y;
-                        seg_max_y = start_y;
-                    }
-                    expand_screen_rect_bounds(
-                        &has_drawn_bounds,
-                        &drawn_min_x,
-                        &drawn_min_y,
-                        &drawn_max_x,
-                        &drawn_max_y,
-                        seg_min_x - 2,
-                        seg_min_y - 2,
-                        seg_max_x + 3,
-                        seg_max_y + 3
-                    );
+                        &cross_x,
+                        &cross_y,
+                        &cross_span,
+                        &draw_flags
+                    )) {
+                    continue;
                 }
+                const double half_span_world = (double)cross_span * 0.5;
+                const double world_center_x = (double)(cross_x + params->world_offset_x);
+                const double world_center_y = (double)(cross_y + params->world_offset_y);
+                const int32_t left_x = fast_round_to_int32(origin_screen_x + (world_center_x - half_span_world) * scale);
+                const int32_t right_x = fast_round_to_int32(origin_screen_x + (world_center_x + half_span_world) * scale);
+                const int32_t top_y = fast_round_to_int32(origin_screen_y + (world_center_y - half_span_world) * scale);
+                const int32_t bottom_y = fast_round_to_int32(origin_screen_y + (world_center_y + half_span_world) * scale);
+                if (right_x < canvas->clip_min_x || left_x >= canvas->clip_max_x ||
+                    bottom_y < canvas->clip_min_y || top_y >= canvas->clip_max_y) {
+                    continue;
+                }
+                draw_cross_block_square(
+                    canvas,
+                    left_x,
+                    top_y,
+                    right_x,
+                    bottom_y,
+                    base_rgb,
+                    draw_flags,
+                    params->canvas_bg,
+                    leave_gap,
+                    draw_contrast_border
+                );
+                expand_screen_rect_bounds(
+                    &has_drawn_bounds,
+                    &drawn_min_x,
+                    &drawn_min_y,
+                    &drawn_max_x,
+                    &drawn_max_y,
+                    left_x - 1,
+                    top_y - 1,
+                    right_x + 2,
+                    bottom_y + 2
+                );
+            }
+        }
+
+        /* Pass 2: True non-cross segments only. */
+        for (size_t subset_index = 0U; subset_index < chain_count; subset_index += 1U) {
+            const size_t chain_index = chain_indices[subset_index];
+            if (chain_index >= design->chain_count) {
+                continue;
+            }
+            const StitchChain chain = design->chains[chain_index];
+            if (chain.point_count < 2U || chain.color_block_index >= design->block_count ||
+                !design->blocks[chain.color_block_index].enabled) {
+                continue;
+            }
+            const RgbColor base_rgb = design->blocks[chain.color_block_index].display_color;
+            const uint32_t line_color = compute_blocks_contour_color(base_rgb, params->canvas_bg);
+            const uint32_t dimmed_color = make_dimmed_color_for_bg(base_rgb, params->canvas_bg);
+            const StitchPoint *chain_points = &design->points[chain.point_offset];
+            const size_t chain_segments = chain.point_count - 1U;
+
+            for (size_t local_index = 0U; local_index < chain_segments; local_index += 1U) {
+                const StitchPoint start_point = chain_points[local_index];
+                const StitchPoint end_point = chain_points[local_index + 1U];
+                const uint8_t leg_kind = classify_blocks_cross_leg(start_point, end_point, pitch);
+                if (leg_kind != 0U &&
+                    block_dedup_segment_belongs_to_cross(
+                        params->block_dedup,
+                        chain.color_block_index,
+                        start_point,
+                        end_point,
+                        leg_kind,
+                        pitch
+                    )) {
+                    continue;
+                }
+                const int32_t start_x = fast_round_to_int32(
+                    origin_screen_x + (double)(start_point.position_x + params->world_offset_x) * scale
+                );
+                const int32_t start_y = fast_round_to_int32(
+                    origin_screen_y + (double)(start_point.position_y + params->world_offset_y) * scale
+                );
+                const int32_t end_x = fast_round_to_int32(
+                    origin_screen_x + (double)(end_point.position_x + params->world_offset_x) * scale
+                );
+                const int32_t end_y = fast_round_to_int32(
+                    origin_screen_y + (double)(end_point.position_y + params->world_offset_y) * scale
+                );
+                draw_blocks_non_cross_segment(
+                    canvas,
+                    params,
+                    chain.color_block_index,
+                    start_point,
+                    end_point,
+                    start_x,
+                    start_y,
+                    end_x,
+                    end_y,
+                    pitch,
+                    visual_flags,
+                    line_color,
+                    dimmed_color,
+                    draw_thick_outline
+                );
+                int32_t seg_min_x = start_x;
+                int32_t seg_max_x = end_x;
+                if (end_x < start_x) {
+                    seg_min_x = end_x;
+                    seg_max_x = start_x;
+                }
+                int32_t seg_min_y = start_y;
+                int32_t seg_max_y = end_y;
+                if (end_y < start_y) {
+                    seg_min_y = end_y;
+                    seg_max_y = start_y;
+                }
+                expand_screen_rect_bounds(
+                    &has_drawn_bounds,
+                    &drawn_min_x,
+                    &drawn_min_y,
+                    &drawn_max_x,
+                    &drawn_max_y,
+                    seg_min_x - 2,
+                    seg_min_y - 2,
+                    seg_max_x + 3,
+                    seg_max_y + 3
+                );
             }
         }
         if (has_drawn_bounds && bounds_min_x_out != nullptr && bounds_min_y_out != nullptr &&
@@ -2051,11 +2611,13 @@ void render_chain_subset_overlay(
         const RgbColor base_rgb = design->blocks[chain.color_block_index].display_color;
         uint32_t core_color = pack_rgb_pixel(base_rgb.red, base_rgb.green, base_rgb.blue);
         uint32_t outline_color = core_color;
-        uint32_t dimmed_core = make_dimmed_color(base_rgb);
+        uint32_t dimmed_core = make_dimmed_color_for_bg(base_rgb, params->canvas_bg);
         uint32_t dimmed_outline = dimmed_core;
         if (thread_mode) {
-            compute_thread_colors(base_rgb, false, &core_color, &outline_color);
-            compute_thread_colors(base_rgb, true, &dimmed_core, &dimmed_outline);
+            compute_thread_colors_for_bg(base_rgb, false, params->canvas_bg, &core_color, &outline_color);
+            compute_thread_colors_for_bg(base_rgb, true, params->canvas_bg, &dimmed_core, &dimmed_outline);
+        } else if (params->canvas_bg == CANVAS_BG_DARK && compute_rgb_luminance(base_rgb) < 55U) {
+            core_color = pack_rgb_pixel(96U, 96U, 96U);
         }
 
         const StitchPoint *chain_points = &design->points[chain.point_offset];
@@ -2200,13 +2762,13 @@ void render_segment_spans_overlay(
         if (pitch < MIN_CROSS_PITCH_UNITS) {
             pitch = DEFAULT_CROSS_PITCH_UNITS;
         }
-        const double half_pitch_world = (double)pitch * 0.5;
         const double cell_size_px = (double)pitch * scale;
-        const bool leave_gap = (cell_size_px >= 6.0);
-        const bool draw_light_border = (cell_size_px >= 4.5);
+        const bool leave_gap = (cell_size_px >= 4.0);
+        const bool draw_contrast_border = (cell_size_px >= 4.5);
         const bool draw_thick_outline = (scale >= 1.0);
         reset_block_dedup_frame(params->block_dedup);
 
+        /* Pass 1: Verified crosses as centered squares. */
         for (size_t span_index = 0U; span_index < span_count; span_index += 1U) {
             const DragSegmentSpan span = spans[span_index];
             if ((size_t)span.chain_index >= design->chain_count) {
@@ -2224,105 +2786,159 @@ void render_segment_spans_overlay(
                 end_seg = chain_segments;
             }
             const RgbColor base_rgb = design->blocks[chain.color_block_index].display_color;
-            const uint32_t line_color = pack_rgb_pixel(base_rgb.red, base_rgb.green, base_rgb.blue);
-            const uint32_t dimmed_color = make_dimmed_color(base_rgb);
             const StitchPoint *chain_points = &design->points[chain.point_offset];
 
             for (size_t local_index = start_seg; local_index < end_seg; local_index += 1U) {
                 const StitchPoint start_point = chain_points[local_index];
                 const StitchPoint end_point = chain_points[local_index + 1U];
-                if (is_cross_diagonal_for_pitch(start_point, end_point, pitch)) {
-                    const int32_t center_x =
-                        (int32_t)(((int64_t)start_point.position_x + (int64_t)end_point.position_x) / 2LL);
-                    const int32_t center_y =
-                        (int32_t)(((int64_t)start_point.position_y + (int64_t)end_point.position_y) / 2LL);
-                    const double world_center_x = (double)(center_x + params->world_offset_x);
-                    const double world_center_y = (double)(center_y + params->world_offset_y);
-                    const int32_t left_x = fast_round_to_int32(origin_screen_x + (world_center_x - half_pitch_world) * scale);
-                    const int32_t right_x = fast_round_to_int32(origin_screen_x + (world_center_x + half_pitch_world) * scale);
-                    const int32_t top_y = fast_round_to_int32(origin_screen_y + (world_center_y - half_pitch_world) * scale);
-                    const int32_t bottom_y = fast_round_to_int32(origin_screen_y + (world_center_y + half_pitch_world) * scale);
-                    if (right_x < canvas->clip_min_x || left_x >= canvas->clip_max_x ||
-                        bottom_y < canvas->clip_min_y || top_y >= canvas->clip_max_y) {
-                        continue;
-                    }
-                    if (block_dedup_try_insert(params->block_dedup, chain.color_block_index, center_x, center_y, visual_flags)) {
-                        draw_cross_block_square(
-                            canvas,
-                            left_x,
-                            top_y,
-                            right_x,
-                            bottom_y,
-                            base_rgb,
-                            visual_flags,
-                            leave_gap,
-                            draw_light_border
-                        );
-                        expand_screen_rect_bounds(
-                            &has_drawn_bounds,
-                            &drawn_min_x,
-                            &drawn_min_y,
-                            &drawn_max_x,
-                            &drawn_max_y,
-                            left_x - 1,
-                            top_y - 1,
-                            right_x + 2,
-                            bottom_y + 2
-                        );
-                    }
-                } else {
-                    const int32_t start_x = fast_round_to_int32(
-                        origin_screen_x + (double)(start_point.position_x + params->world_offset_x) * scale
-                    );
-                    const int32_t start_y = fast_round_to_int32(
-                        origin_screen_y + (double)(start_point.position_y + params->world_offset_y) * scale
-                    );
-                    const int32_t end_x = fast_round_to_int32(
-                        origin_screen_x + (double)(end_point.position_x + params->world_offset_x) * scale
-                    );
-                    const int32_t end_y = fast_round_to_int32(
-                        origin_screen_y + (double)(end_point.position_y + params->world_offset_y) * scale
-                    );
-                    draw_blocks_non_diagonal_segment(
-                        canvas,
-                        params,
+                const uint8_t leg_kind = classify_blocks_cross_leg(start_point, end_point, pitch);
+                if (leg_kind == 0U) {
+                    continue;
+                }
+                int32_t cross_x = 0;
+                int32_t cross_y = 0;
+                int32_t cross_span = pitch;
+                uint8_t draw_flags = visual_flags;
+                if (!block_dedup_register_leg_and_match(
+                        params->block_dedup,
                         chain.color_block_index,
                         start_point,
                         end_point,
-                        start_x,
-                        start_y,
-                        end_x,
-                        end_y,
+                        leg_kind,
                         pitch,
                         visual_flags,
-                        line_color,
-                        dimmed_color,
-                        draw_thick_outline
-                    );
-                    int32_t seg_min_x = start_x;
-                    int32_t seg_max_x = end_x;
-                    if (end_x < start_x) {
-                        seg_min_x = end_x;
-                        seg_max_x = start_x;
-                    }
-                    int32_t seg_min_y = start_y;
-                    int32_t seg_max_y = end_y;
-                    if (end_y < start_y) {
-                        seg_min_y = end_y;
-                        seg_max_y = start_y;
-                    }
-                    expand_screen_rect_bounds(
-                        &has_drawn_bounds,
-                        &drawn_min_x,
-                        &drawn_min_y,
-                        &drawn_max_x,
-                        &drawn_max_y,
-                        seg_min_x - 2,
-                        seg_min_y - 2,
-                        seg_max_x + 3,
-                        seg_max_y + 3
-                    );
+                        &cross_x,
+                        &cross_y,
+                        &cross_span,
+                        &draw_flags
+                    )) {
+                    continue;
                 }
+                const double half_span_world = (double)cross_span * 0.5;
+                const double world_center_x = (double)(cross_x + params->world_offset_x);
+                const double world_center_y = (double)(cross_y + params->world_offset_y);
+                const int32_t left_x = fast_round_to_int32(origin_screen_x + (world_center_x - half_span_world) * scale);
+                const int32_t right_x = fast_round_to_int32(origin_screen_x + (world_center_x + half_span_world) * scale);
+                const int32_t top_y = fast_round_to_int32(origin_screen_y + (world_center_y - half_span_world) * scale);
+                const int32_t bottom_y = fast_round_to_int32(origin_screen_y + (world_center_y + half_span_world) * scale);
+                if (right_x < canvas->clip_min_x || left_x >= canvas->clip_max_x ||
+                    bottom_y < canvas->clip_min_y || top_y >= canvas->clip_max_y) {
+                    continue;
+                }
+                draw_cross_block_square(
+                    canvas,
+                    left_x,
+                    top_y,
+                    right_x,
+                    bottom_y,
+                    base_rgb,
+                    draw_flags,
+                    params->canvas_bg,
+                    leave_gap,
+                    draw_contrast_border
+                );
+                expand_screen_rect_bounds(
+                    &has_drawn_bounds,
+                    &drawn_min_x,
+                    &drawn_min_y,
+                    &drawn_max_x,
+                    &drawn_max_y,
+                    left_x - 1,
+                    top_y - 1,
+                    right_x + 2,
+                    bottom_y + 2
+                );
+            }
+        }
+
+        /* Pass 2: True non-cross segments only. */
+        for (size_t span_index = 0U; span_index < span_count; span_index += 1U) {
+            const DragSegmentSpan span = spans[span_index];
+            if ((size_t)span.chain_index >= design->chain_count) {
+                continue;
+            }
+            const StitchChain chain = design->chains[span.chain_index];
+            if (chain.point_count < 2U || chain.color_block_index >= design->block_count ||
+                !design->blocks[chain.color_block_index].enabled) {
+                continue;
+            }
+            const size_t chain_segments = chain.point_count - 1U;
+            const size_t start_seg = (size_t)span.start_local;
+            size_t end_seg = start_seg + (size_t)span.segment_count;
+            if (end_seg > chain_segments) {
+                end_seg = chain_segments;
+            }
+            const RgbColor base_rgb = design->blocks[chain.color_block_index].display_color;
+            const uint32_t line_color = compute_blocks_contour_color(base_rgb, params->canvas_bg);
+            const uint32_t dimmed_color = make_dimmed_color_for_bg(base_rgb, params->canvas_bg);
+            const StitchPoint *chain_points = &design->points[chain.point_offset];
+
+            for (size_t local_index = start_seg; local_index < end_seg; local_index += 1U) {
+                const StitchPoint start_point = chain_points[local_index];
+                const StitchPoint end_point = chain_points[local_index + 1U];
+                const uint8_t leg_kind = classify_blocks_cross_leg(start_point, end_point, pitch);
+                if (leg_kind != 0U &&
+                    block_dedup_segment_belongs_to_cross(
+                        params->block_dedup,
+                        chain.color_block_index,
+                        start_point,
+                        end_point,
+                        leg_kind,
+                        pitch
+                    )) {
+                    continue;
+                }
+                const int32_t start_x = fast_round_to_int32(
+                    origin_screen_x + (double)(start_point.position_x + params->world_offset_x) * scale
+                );
+                const int32_t start_y = fast_round_to_int32(
+                    origin_screen_y + (double)(start_point.position_y + params->world_offset_y) * scale
+                );
+                const int32_t end_x = fast_round_to_int32(
+                    origin_screen_x + (double)(end_point.position_x + params->world_offset_x) * scale
+                );
+                const int32_t end_y = fast_round_to_int32(
+                    origin_screen_y + (double)(end_point.position_y + params->world_offset_y) * scale
+                );
+                draw_blocks_non_cross_segment(
+                    canvas,
+                    params,
+                    chain.color_block_index,
+                    start_point,
+                    end_point,
+                    start_x,
+                    start_y,
+                    end_x,
+                    end_y,
+                    pitch,
+                    visual_flags,
+                    line_color,
+                    dimmed_color,
+                    draw_thick_outline
+                );
+                int32_t seg_min_x = start_x;
+                int32_t seg_max_x = end_x;
+                if (end_x < start_x) {
+                    seg_min_x = end_x;
+                    seg_max_x = start_x;
+                }
+                int32_t seg_min_y = start_y;
+                int32_t seg_max_y = end_y;
+                if (end_y < start_y) {
+                    seg_min_y = end_y;
+                    seg_max_y = start_y;
+                }
+                expand_screen_rect_bounds(
+                    &has_drawn_bounds,
+                    &drawn_min_x,
+                    &drawn_min_y,
+                    &drawn_max_x,
+                    &drawn_max_y,
+                    seg_min_x - 2,
+                    seg_min_y - 2,
+                    seg_max_x + 3,
+                    seg_max_y + 3
+                );
             }
         }
         if (has_drawn_bounds && bounds_min_x_out != nullptr && bounds_min_y_out != nullptr &&
@@ -2366,11 +2982,13 @@ void render_segment_spans_overlay(
         const RgbColor base_rgb = design->blocks[chain.color_block_index].display_color;
         uint32_t core_color = pack_rgb_pixel(base_rgb.red, base_rgb.green, base_rgb.blue);
         uint32_t outline_color = core_color;
-        uint32_t dimmed_core = make_dimmed_color(base_rgb);
+        uint32_t dimmed_core = make_dimmed_color_for_bg(base_rgb, params->canvas_bg);
         uint32_t dimmed_outline = dimmed_core;
         if (thread_mode) {
-            compute_thread_colors(base_rgb, false, &core_color, &outline_color);
-            compute_thread_colors(base_rgb, true, &dimmed_core, &dimmed_outline);
+            compute_thread_colors_for_bg(base_rgb, false, params->canvas_bg, &core_color, &outline_color);
+            compute_thread_colors_for_bg(base_rgb, true, params->canvas_bg, &dimmed_core, &dimmed_outline);
+        } else if (params->canvas_bg == CANVAS_BG_DARK && compute_rgb_luminance(base_rgb) < 55U) {
+            core_color = pack_rgb_pixel(96U, 96U, 96U);
         }
 
         const StitchPoint *chain_points = &design->points[chain.point_offset];

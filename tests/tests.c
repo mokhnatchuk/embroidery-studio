@@ -5426,7 +5426,7 @@ static bool test_vector_icons_hybrid_layout_and_tooltips(void) {
         editor_set_ui_scale(&state, test_scales[case_index]);
         const EditorLayout lay = compute_editor_layout(&state, test_widths[case_index], test_heights[case_index]);
         if (!assert_condition(
-                LEFT_RAIL_WIDTH == 46 &&
+                LEFT_RAIL_WIDTH == 40 &&
                 lay.left_rail.width == (int32_t)(LEFT_RAIL_WIDTH * (int32_t)test_scales[case_index]) &&
                 lay.rail_button_count == 15U &&
                 verify_button_group_bounds_and_disjoint(&state.ui_font, lay.top_buttons, lay.top_button_count, lay.top_bar, "hybrid_top") &&
@@ -5442,7 +5442,7 @@ static bool test_vector_icons_hybrid_layout_and_tooltips(void) {
                 top_icon_count += 1U;
             }
         }
-        if (!assert_condition(top_icon_count == 11U, "top bar exposes all 11 icon action buttons")) {
+        if (!assert_condition(top_icon_count == 12U, "top bar exposes all 12 icon action buttons")) {
             goto cleanup;
         }
         for (size_t btn_index = 0U; btn_index < lay.rail_button_count; btn_index += 1U) {

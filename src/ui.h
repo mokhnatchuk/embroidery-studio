@@ -16,7 +16,7 @@ constexpr size_t UI_FONT_EXTRA_COUNT = 12U;
 constexpr size_t UI_FONT_GLYPH_COUNT =
     UI_FONT_ASCII_COUNT + UI_FONT_CYRILLIC_COUNT + UI_FONT_EXTRA_COUNT;
 constexpr int32_t TOP_BAR_HEIGHT = 38;
-constexpr int32_t LEFT_RAIL_WIDTH = 46;
+constexpr int32_t LEFT_RAIL_WIDTH = 40;
 constexpr int32_t RIGHT_PANEL_WIDTH = 268;
 constexpr int32_t BOTTOM_BAR_HEIGHT = 60;
 constexpr int32_t COLOR_ROW_HEIGHT = 36;
@@ -82,10 +82,11 @@ typedef enum : uint8_t {
     UI_ICON_ROUTE_ZIG = 47U,
     UI_ICON_CHECK = 48U,
     UI_ICON_MINUS = 49U,
-    UI_ICON_COUNT = 50U
+    UI_ICON_CANVAS_BG = 50U,
+    UI_ICON_COUNT = 51U
 } UiIconKind;
 
-static_assert(UI_ICON_COUNT == 50U, "UI icon enum count must match lucide_icon_codepoints");
+static_assert(UI_ICON_COUNT == 51U, "UI icon enum count must match lucide_icon_codepoints");
 
 typedef struct {
     uint32_t atlas_offset;
@@ -190,7 +191,8 @@ typedef enum : uint8_t {
     COMMAND_TOGGLE_CROSS_TOP_DIAGONAL = 40U,
     COMMAND_CYCLE_CROSS_STYLE = 41U,
     COMMAND_OPTIMIZE_CROSS_ROUTE = 42U,
-    COMMAND_TOGGLE_CROSS_ROUTE_MODE = 43U
+    COMMAND_TOGGLE_CROSS_ROUTE_MODE = 43U,
+    COMMAND_CYCLE_CANVAS_BG = 44U
 } ToolbarCommand;
 
 typedef enum : uint8_t {
@@ -425,6 +427,7 @@ typedef struct {
 
     EditorTool active_tool;
     StitchViewMode view_mode;
+    CanvasBgPreset canvas_bg;
     size_t thread_thickness_index;
     BlockDedupTable block_dedup;
     size_t active_color_block_index;

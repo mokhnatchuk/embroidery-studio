@@ -6,6 +6,7 @@
 
 constexpr size_t HOOP_PRESET_COUNT = 6U;
 constexpr size_t THREAD_THICKNESS_PRESET_COUNT = 3U;
+constexpr size_t CANVAS_BG_PRESET_COUNT = 4U;
 constexpr int32_t MAX_THREAD_STROKE_PX = 24;
 constexpr size_t BLOCK_DEDUP_CAPACITY = 65536U;
 constexpr size_t MAX_LIVE_DRAG_PREVIEW_SEGMENTS = 4096U;
@@ -20,6 +21,13 @@ typedef enum : uint8_t {
     VIEW_MODE_BLOCKS = 1U,
     VIEW_MODE_LINE = 2U
 } StitchViewMode;
+
+typedef enum : uint8_t {
+    CANVAS_BG_WHITE = 0U,
+    CANVAS_BG_LINEN = 1U,
+    CANVAS_BG_GRAY = 2U,
+    CANVAS_BG_DARK = 3U
+} CanvasBgPreset;
 
 typedef struct {
     const char *label;
@@ -52,8 +60,22 @@ typedef struct {
 
 typedef struct {
     size_t color_block_index;
-    int32_t center_x;
-    int32_t center_y;
+    int32_t bucket_x;
+    int32_t bucket_y;
+    int32_t slash_x0;
+    int32_t slash_y0;
+    int32_t slash_x1;
+    int32_t slash_y1;
+    int32_t backslash_x0;
+    int32_t backslash_y0;
+    int32_t backslash_x1;
+    int32_t backslash_y1;
+    int32_t cross_x;
+    int32_t cross_y;
+    int32_t cross_span;
+    uint8_t has_slash;
+    uint8_t has_backslash;
+    uint8_t is_verified_cross;
     uint8_t visual_flags;
     uint32_t generation;
 } BlockDedupSlot;
@@ -68,6 +90,7 @@ typedef struct {
     CameraView camera;
     CrossGridInfo grid;
     StitchViewMode view_mode;
+    CanvasBgPreset canvas_bg;
     size_t thread_thickness_index;
     bool show_jumps;
     bool show_locks;
@@ -119,6 +142,10 @@ typedef struct {
 extern const HoopPreset standard_hoop_presets[HOOP_PRESET_COUNT];
 extern const double thread_thickness_units[THREAD_THICKNESS_PRESET_COUNT];
 extern const char *const thread_thickness_labels[THREAD_THICKNESS_PRESET_COUNT];
+extern const RgbColor canvas_bg_preset_colors[CANVAS_BG_PRESET_COUNT];
+extern const char *const canvas_bg_preset_labels[CANVAS_BG_PRESET_COUNT];
+
+uint32_t get_canvas_bg_packed_color(CanvasBgPreset preset);
 
 bool init_pixel_canvas(PixelCanvas *canvas, int32_t width, int32_t height);
 void free_pixel_canvas(PixelCanvas *canvas);
@@ -234,12 +261,29 @@ bool compute_hoop_overflow_units(
     int32_t *overflow_y_out
 );
 
+void draw_cross_grid_background_for_bg(
+    PixelCanvas *canvas,
+    RenderViewport viewport,
+    CameraView camera,
+    CrossGridInfo grid,
+    bool show_grid,
+    CanvasBgPreset canvas_bg
+);
 void draw_cross_grid_background(
     PixelCanvas *canvas,
     RenderViewport viewport,
     CameraView camera,
     CrossGridInfo grid,
     bool show_grid
+);
+void draw_hoop_overlay_for_bg(
+    PixelCanvas *canvas,
+    RenderViewport viewport,
+    CameraView camera,
+    const StitchDesign *design,
+    size_t hoop_preset_index,
+    bool hoop_rotated,
+    CanvasBgPreset canvas_bg
 );
 void draw_hoop_overlay(
     PixelCanvas *canvas,

@@ -1595,6 +1595,21 @@ static void execute_toolbar_command(
                 set_status_message(state, "View mode: Thread (thick realistic cross stitches)");
             }
             break;
+        case COMMAND_CYCLE_CANVAS_BG:
+            state->canvas_bg =
+                (CanvasBgPreset)(((size_t)state->canvas_bg + 1U) % CANVAS_BG_PRESET_COUNT);
+            invalidate_stitch_layer_cache(&state->stitch_cache);
+            {
+                char message[96] = {};
+                (void)snprintf(
+                    message,
+                    sizeof(message),
+                    "Canvas background: %s",
+                    canvas_bg_preset_labels[(size_t)state->canvas_bg]
+                );
+                set_status_message(state, message);
+            }
+            break;
         case COMMAND_CYCLE_THREAD_THICKNESS:
             state->thread_thickness_index =
                 (state->thread_thickness_index + 1U) % THREAD_THICKNESS_PRESET_COUNT;
@@ -3250,6 +3265,9 @@ static void handle_key_down(
             break;
         case SDLK_T:
             execute_toolbar_command(host, state, COMMAND_CYCLE_VIEW_MODE, canvas_width, canvas_height);
+            break;
+        case SDLK_B:
+            execute_toolbar_command(host, state, COMMAND_CYCLE_CANVAS_BG, canvas_width, canvas_height);
             break;
         case SDLK_K:
             execute_toolbar_command(host, state, COMMAND_CYCLE_THREAD_THICKNESS, canvas_width, canvas_height);
