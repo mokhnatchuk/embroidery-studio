@@ -39,7 +39,7 @@ Runs natively on Wayland and X11 with HiDPI scaling, a fast cached software fram
   - `Scale` dialog (`S`) scales proportionally by percentage (`%`) or target `Width` / `Height` in millimeters with live result & hoop-fit preview
   - One-click `FitHoop` (`Shift+F`) scales and centers the design inside the active hoop with a `5.0 mm` safety margin per side
   - Embroidery-safe geometry pipeline: quantizes cross-stitch pitch to exact integer grid steps so cross diagonals never skew, filters dangerous interior micro-stitches (`< 0.5 mm`), subdivides stitches exceeding `12.0 mm` (safe limit for Janome & Brother), and preserves crisp `0.4 mm` tie-in/tie-off lock stitches
-- **Standard hoop overlays & overflow alerts:** `140x140 mm`, `140x200 mm`, `200x200 mm`, `200x280 mm`, `200x360 mm` with 90° rotation, bold red hoop corner brackets, danger-highlighted `Hoop`/`FitHoop` controls, and exact `+mm` out-of-hoop overflow badge
+- **Standard Brother & Janome hoop overlays & overflow alerts:** `100x100 mm`, `140x140 mm`, `130x180 mm`, `140x200 mm`, `200x200 mm`, `180x300 mm`, `200x280 mm`, `200x360 mm` with 90° rotation, bold red hoop corner brackets, danger-highlighted `Hoop`/`FitHoop` controls, and exact `+mm` out-of-hoop overflow badge
 
 ## Supported Formats
 

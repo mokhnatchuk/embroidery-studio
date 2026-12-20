@@ -1387,6 +1387,7 @@ static bool emit_pec_move_sequence(
             !emit_pec_long_axis(stream, step_y, flag_bits)) {
             return false;
         }
+        flag_bits = 0x90U;
         remaining_x -= (int64_t)step_x;
         remaining_y -= (int64_t)step_y;
         *needle_x += (int64_t)step_x;
@@ -1953,7 +1954,7 @@ bool write_pes_file(const StitchDesign *design, const char *output_path) {
     const int64_t design_height = screen_max_y - screen_min_y;
     if (!has_export_bounds || exported_block_count == 0U ||
         design_width < 0LL || design_height < 0LL ||
-        design_width > (int64_t)UINT16_MAX || design_height > (int64_t)UINT16_MAX) {
+        design_width > (int64_t)INT16_MAX || design_height > (int64_t)INT16_MAX) {
         log_format_error("Design dimensions exceed PES format limits");
         goto cleanup;
     }

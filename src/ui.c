@@ -5178,7 +5178,7 @@ void init_default_editor_state(EditorState *state) {
     state->show_grid = true;
     state->show_jumps = false;
     state->show_locks = false;
-    state->hoop_preset_index = 4U;
+    state->hoop_preset_index = HOOP_PRESET_200X280;
     state->simulator_percent = 100.0;
     state->camera.pixels_per_unit = 0.5;
     state->hover_seed_chain = SIZE_MAX;

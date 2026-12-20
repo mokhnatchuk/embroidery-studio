@@ -2686,8 +2686,8 @@ static bool test_safe_scaling_and_fit_to_hoop(void) {
     if (!assert_condition(
             big_grid.detected_from_design &&
             big_grid.cross_pitch_units == 18 &&
-            design_exceeds_hoop(&big_cross, 1U, false) &&
-            compute_hoop_overflow_units(&big_cross, 1U, false, &over_x, &over_y) &&
+            design_exceeds_hoop(&big_cross, HOOP_PRESET_140X140, false) &&
+            compute_hoop_overflow_units(&big_cross, HOOP_PRESET_140X140, false, &over_x, &over_y) &&
             over_x > 0 && over_y > 0,
             "oversized 216x144mm design triggers hoop overflow alert for 140x140mm hoop"
         )) {
@@ -2705,7 +2705,7 @@ static bool test_safe_scaling_and_fit_to_hoop(void) {
     const int32_t half_inner = (1400 - HOOP_SAFE_MARGIN_UNITS * 2) / 2;
     const CrossGridInfo fitted_grid = detect_cross_stitch_grid(&fitted_cross);
     if (!assert_condition(
-            !design_exceeds_hoop(&fitted_cross, 1U, false) &&
+            !design_exceeds_hoop(&fitted_cross, HOOP_PRESET_140X140, false) &&
             fitted_cross.minimum_x >= -half_inner &&
             fitted_cross.maximum_x <= half_inner &&
             fitted_cross.minimum_y >= -half_inner &&
@@ -2771,7 +2771,7 @@ static bool test_safe_scaling_and_fit_to_hoop(void) {
     if (!assert_condition(
             write_jef_file(&fitted_cross, scaled_jef_path) &&
             load_embroidery_file(scaled_jef_path, &reloaded_jef) &&
-            !design_exceeds_hoop(&reloaded_jef, 1U, false) &&
+            !design_exceeds_hoop(&reloaded_jef, HOOP_PRESET_140X140, false) &&
             compute_design_stats(&reloaded_jef).color_count == 2U,
             "scaled design exports to valid .jef inside 140x140mm hoop"
         )) {
@@ -2780,7 +2780,7 @@ static bool test_safe_scaling_and_fit_to_hoop(void) {
     if (!assert_condition(
             write_pes_file(&fitted_cross, scaled_pes_path) &&
             load_embroidery_file(scaled_pes_path, &reloaded_pes) &&
-            !design_exceeds_hoop(&reloaded_pes, 1U, false) &&
+            !design_exceeds_hoop(&reloaded_pes, HOOP_PRESET_140X140, false) &&
             compute_design_stats(&reloaded_pes).color_count == 2U,
             "scaled design exports to valid .pes inside 140x140mm hoop"
         )) {
@@ -2840,7 +2840,7 @@ static bool test_safe_scaling_and_fit_to_hoop(void) {
         goto cleanup;
     }
     modal_state.grid = big_grid;
-    modal_state.hoop_preset_index = 1U;
+    modal_state.hoop_preset_index = HOOP_PRESET_140X140;
     scale_modal_open_for_design(&modal_state);
     scale_modal_set_width_mm(&modal_state, 108.0);
     if (!assert_condition(
@@ -5561,8 +5561,9 @@ static bool test_vector_icons_hybrid_layout_and_tooltips(void) {
     }
 
     printf(
-        "[PASS] Vector icons (%zu icons at 1x/2x), hybrid layout (left rail 46px), and edge-clamped tooltips\n",
-        verified_icons
+        "[PASS] Vector icons (%zu icons at 1x/2x), hybrid layout (left rail %dpx), and edge-clamped tooltips\n",
+        verified_icons,
+        (int)LEFT_RAIL_WIDTH
     );
     passed = true;
 
@@ -5571,6 +5572,199 @@ cleanup:
     free_pixel_canvas(&frame_canvas);
     free_pixel_canvas(&icon_canvas_2x);
     free_pixel_canvas(&icon_canvas_1x);
+    return passed;
+}
+
+static bool test_brother_hoop_presets_and_pes_180x300_roundtrip(void) {
+    bool passed = false;
+    StitchDesign oversized = {};
+    StitchDesign fitted = {};
+    StitchDesign full_field = {};
+    StitchDesign reloaded = {};
+    uint8_t *raw_pes = nullptr;
+    size_t raw_pes_size = 0U;
+    const char *pes_path = "/tmp/embroidery_test_180x300.pes";
+
+    int32_t hoop_width = 0;
+    int32_t hoop_height = 0;
+    if (!assert_condition(
+            get_hoop_dimensions(HOOP_PRESET_100X100, false, &hoop_width, &hoop_height) &&
+            hoop_width == 1000 && hoop_height == 1000 &&
+            get_hoop_dimensions(HOOP_PRESET_130X180, false, &hoop_width, &hoop_height) &&
+            hoop_width == 1300 && hoop_height == 1800 &&
+            get_hoop_dimensions(HOOP_PRESET_180X300, false, &hoop_width, &hoop_height) &&
+            hoop_width == 1800 && hoop_height == 3000 &&
+            get_hoop_dimensions(HOOP_PRESET_180X300, true, &hoop_width, &hoop_height) &&
+            hoop_width == 3000 && hoop_height == 1800 &&
+            get_hoop_dimensions(HOOP_PRESET_200X280, false, &hoop_width, &hoop_height) &&
+            hoop_width == 2000 && hoop_height == 2800,
+            "Brother (100x100, 130x180, 180x300) and Janome hoop presets report exact dimensions and rotation"
+        )) {
+        goto cleanup;
+    }
+
+    /* 1. Verify FitHoop into Brother 180x300 with 5mm margin -> working area 170x290 mm. */
+    init_stitch_design(&oversized);
+    size_t oversized_block = 0U;
+    if (!design_append_block(&oversized, janome_palette[10], 10U, true, &oversized_block)) {
+        goto cleanup;
+    }
+    const size_t oversized_offset = oversized.point_count;
+    if (!design_append_point(&oversized, -1100, -1700) ||
+        !design_append_point(&oversized, 1100, -1700) ||
+        !design_append_point(&oversized, 1100, 1700) ||
+        !design_append_point(&oversized, -1100, 1700) ||
+        !design_append_point(&oversized, -1100, -1700) ||
+        !design_append_chain(&oversized, oversized_offset, 5U, oversized_block, false, false)) {
+        goto cleanup;
+    }
+    recompute_design_bounds(&oversized);
+
+    const CrossGridInfo non_cross_grid = {.cross_pitch_units = 0};
+    ScaleDesignReport fit_report = {};
+    if (!assert_condition(
+            design_exceeds_hoop(&oversized, HOOP_PRESET_180X300, false) &&
+            fit_design_to_hoop(
+                &oversized,
+                non_cross_grid,
+                1800,
+                3000,
+                HOOP_SAFE_MARGIN_UNITS,
+                &fitted,
+                &fit_report
+            ) &&
+            fitted.has_bounds &&
+            fitted.minimum_x >= -850 && fitted.maximum_x <= 850 &&
+            fitted.minimum_y >= -1450 && fitted.maximum_y <= 1450 &&
+            !design_exceeds_hoop(&fitted, HOOP_PRESET_180X300, false),
+            "FitHoop scales oversized design inside Brother 180x300 safe 170x290mm area"
+        )) {
+        goto cleanup;
+    }
+
+    /* 2. Verify PES v1 export and reload at exact 180x300 mm (1800x3000 units) field bounds. */
+    init_stitch_design(&full_field);
+    size_t red_block = 0U;
+    size_t blue_block = 0U;
+    if (!design_append_block(&full_field, janome_palette[10], 10U, true, &red_block) ||
+        !design_append_block(&full_field, janome_palette[12], 12U, true, &blue_block)) {
+        goto cleanup;
+    }
+    const size_t chain_top_offset = full_field.point_count;
+    if (!design_append_point(&full_field, -900, -1500) ||
+        !design_append_point(&full_field, -860, -1460) ||
+        !design_append_point(&full_field, -820, -1500) ||
+        !design_append_chain(&full_field, chain_top_offset, 3U, red_block, false, true)) {
+        goto cleanup;
+    }
+    const size_t chain_mid_offset = full_field.point_count;
+    if (!design_append_point(&full_field, 820, -1500) ||
+        !design_append_point(&full_field, 900, -1420) ||
+        !design_append_point(&full_field, 900, -1500) ||
+        !design_append_chain(&full_field, chain_mid_offset, 3U, red_block, true, false)) {
+        goto cleanup;
+    }
+    const size_t chain_bottom_offset = full_field.point_count;
+    if (!design_append_point(&full_field, -900, 1460) ||
+        !design_append_point(&full_field, -860, 1500) ||
+        !design_append_point(&full_field, -820, 1460) ||
+        !design_append_chain(&full_field, chain_bottom_offset, 3U, blue_block, false, true)) {
+        goto cleanup;
+    }
+    const size_t chain_corner_offset = full_field.point_count;
+    if (!design_append_point(&full_field, 860, 1460) ||
+        !design_append_point(&full_field, 900, 1500) ||
+        !design_append_chain(&full_field, chain_corner_offset, 2U, blue_block, true, false)) {
+        goto cleanup;
+    }
+    recompute_design_bounds(&full_field);
+
+    const DesignStats source_stats = compute_design_stats(&full_field);
+    if (!assert_condition(
+            !design_exceeds_hoop(&full_field, HOOP_PRESET_180X300, false) &&
+            write_pes_file(&full_field, pes_path) &&
+            read_binary_file(pes_path, &raw_pes, &raw_pes_size),
+            "write_pes_file exports full 180x300 mm Brother design cleanly"
+        )) {
+        goto cleanup;
+    }
+
+    const uint32_t pec_offset = read_uint32_little_endian(raw_pes, 8U);
+    const uint32_t pes_hoop_flag = (uint32_t)raw_pes[12] | ((uint32_t)raw_pes[13] << 8U);
+    if (!assert_condition(
+            raw_pes_size > 600U &&
+            memcmp(raw_pes, "#PES0001", 8U) == 0 &&
+            pes_hoop_flag == 1U &&
+            (size_t)pec_offset + PEC_HEADER_SIZE < raw_pes_size,
+            "PES v1 header sets large-hoop flag for 180x300 design"
+        )) {
+        goto cleanup;
+    }
+
+    const uint8_t *pec = raw_pes + pec_offset;
+    const uint32_t pec_width = (uint32_t)pec[520] | ((uint32_t)pec[521] << 8U);
+    const uint32_t pec_height = (uint32_t)pec[522] | ((uint32_t)pec[523] << 8U);
+    const uint32_t origin_x_raw = (((uint32_t)(pec[528] & 0x0FU)) << 8U) | (uint32_t)pec[529];
+    const uint32_t origin_y_raw = (((uint32_t)(pec[530] & 0x0FU)) << 8U) | (uint32_t)pec[531];
+    const uint32_t graphics_offset =
+        (uint32_t)pec[514] | ((uint32_t)pec[515] << 8U) | ((uint32_t)pec[516] << 16U);
+    const size_t graphics_start = (size_t)pec_offset + 512U + (size_t)graphics_offset;
+    const size_t expected_graphics_bytes = (1U + 2U) * PEC_GRAPHIC_BYTES;
+
+    if (!assert_condition(
+            pec_width == 1800U &&
+            pec_height == 3000U &&
+            (pec[528] & 0xF0U) == 0x90U &&
+            (pec[530] & 0xF0U) == 0x90U &&
+            origin_x_raw == 900U &&
+            origin_y_raw == 1500U &&
+            graphics_start > (size_t)pec_offset + PEC_HEADER_SIZE &&
+            graphics_start < raw_pes_size &&
+            raw_pes[graphics_start - 1U] == 0xFFU &&
+            raw_pes_size - graphics_start == expected_graphics_bytes,
+            "PEC header bounds (1800x3000), 12-bit origin offsets (900,1500), and 48x38 thumbnail layout are exact"
+        )) {
+        goto cleanup;
+    }
+
+    for (size_t thumb_index = 0U; thumb_index < 3U; thumb_index += 1U) {
+        const size_t lit_bits = count_set_bits_in_bytes(
+            raw_pes + graphics_start + thumb_index * PEC_GRAPHIC_BYTES,
+            PEC_GRAPHIC_BYTES
+        );
+        if (!assert_condition(lit_bits > 0U, "180x300 PES 48x38 preview thumbnails contain rasterized stitches")) {
+            goto cleanup;
+        }
+    }
+
+    if (!assert_condition(load_embroidery_file(pes_path, &reloaded), "reload 180x300 PES design")) {
+        goto cleanup;
+    }
+    const DesignStats reloaded_stats = compute_design_stats(&reloaded);
+    const int32_t reloaded_width = reloaded.maximum_x - reloaded.minimum_x;
+    const int32_t reloaded_height = reloaded.maximum_y - reloaded.minimum_y;
+    if (!assert_condition(
+            reloaded.has_bounds &&
+            reloaded.block_count == 2U &&
+            reloaded_stats.stitch_count == source_stats.stitch_count &&
+            reloaded_width == 1800 &&
+            reloaded_height == 3000 &&
+            !design_exceeds_hoop(&reloaded, HOOP_PRESET_180X300, false),
+            "180x300 PES round-trip preserves exact dimensions, stitches, and fits inside 180x300 hoop"
+        )) {
+        goto cleanup;
+    }
+
+    puts("[PASS] Brother hoop presets (100x100, 130x180, 180x300), FitHoop 170x290mm, and 180x300 PES v1 round-trip");
+    passed = true;
+
+cleanup:
+    (void)remove(pes_path);
+    free(raw_pes);
+    free_stitch_design(&reloaded);
+    free_stitch_design(&full_field);
+    free_stitch_design(&fitted);
+    free_stitch_design(&oversized);
     return passed;
 }
 
@@ -5603,6 +5797,9 @@ int main(void) {
         return EXIT_FAILURE;
     }
     if (!test_pes_export_and_save_helpers()) {
+        return EXIT_FAILURE;
+    }
+    if (!test_brother_hoop_presets_and_pes_180x300_roundtrip()) {
         return EXIT_FAILURE;
     }
     if (!test_selection_drag_grid_snap_and_undo_redo()) {

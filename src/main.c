@@ -349,7 +349,7 @@ static bool load_design_into_editor(
     state->has_file_path = (path_written > 0 && (size_t)path_written < sizeof(state->current_file_path));
 
     state->hoop_rotated = false;
-    state->hoop_preset_index = 5U;
+    state->hoop_preset_index = HOOP_PRESET_200X360;
     for (size_t preset_index = 1U; preset_index < HOOP_PRESET_COUNT; preset_index += 1U) {
         const int32_t half_width = standard_hoop_presets[preset_index].width_units / 2;
         const int32_t half_height = standard_hoop_presets[preset_index].height_units / 2;

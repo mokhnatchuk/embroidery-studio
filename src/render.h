@@ -4,7 +4,16 @@
 #include "model.h"
 #include "ops.h"
 
-constexpr size_t HOOP_PRESET_COUNT = 6U;
+constexpr size_t HOOP_PRESET_COUNT = 9U;
+constexpr size_t HOOP_PRESET_OFF = 0U;
+constexpr size_t HOOP_PRESET_100X100 = 1U;
+constexpr size_t HOOP_PRESET_140X140 = 2U;
+constexpr size_t HOOP_PRESET_130X180 = 3U;
+constexpr size_t HOOP_PRESET_140X200 = 4U;
+constexpr size_t HOOP_PRESET_200X200 = 5U;
+constexpr size_t HOOP_PRESET_180X300 = 6U;
+constexpr size_t HOOP_PRESET_200X280 = 7U;
+constexpr size_t HOOP_PRESET_200X360 = 8U;
 constexpr size_t THREAD_THICKNESS_PRESET_COUNT = 3U;
 constexpr size_t CANVAS_BG_PRESET_COUNT = 4U;
 constexpr int32_t MAX_THREAD_STROKE_PX = 24;
